@@ -1,0 +1,18 @@
+# The package's identity card: its name and what it needs.
+# `pip install -e .` reads it to install ghost_twin and its dependencies.
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghost_twin"
+version = "0.1.0"
+description = "The digital twin of GHOST (dark hole, BMC 492, classical Lyot), in numpy"
+authors = [{ name = "Anton Neisius" }]
+requires-python = ">=3.12"
+dependencies = ["numpy", "scipy", "matplotlib", "astropy"]
+
+[tool.setuptools]
+packages = ["ghost_twin"]
+

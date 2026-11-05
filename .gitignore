@@ -1,0 +1,15 @@
+# What git must never send to GitHub.
+
+# Files Python creates by itself when it imports the code
+__pycache__/
+*.egg-info/
+
+# The figures the simulations write (plot=True): they can be made again
+resultats/
+
+# The Python environment, if it is created inside the folder (python -m venv .venv)
+.venv/
+
+# Personal editor and Mac settings
+.vscode/
+.DS_Store
