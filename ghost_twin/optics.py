@@ -3,10 +3,10 @@
 The common building blocks: the pupil, the MFT, the sampled masks, the phases
 equivalent to a shifted mask, the Zernike polynomials, the phase screens.
 
-This is Morisot's optique.py, with GHOST's constants; what only exists on
+This is Morisot's optics.py, with GHOST's constants; what only exists on
 MITHiC (the 418 px SLM map, the low-pass filter of the ZELDA loop, the Fourier
 modes on the pupil) is gone. GHOST's modes live on the actuators: see dm.py
-and controle.py.
+and control.py.
 
 Conventions, valid throughout the twin:
     - a phase map is an OPD in nm, on the pupil grid (N_PUP²);
@@ -21,43 +21,43 @@ import numpy as np
 from . import config
 
 
-def _figer(tableau):
+def _freeze(array):
     """Makes an array read-only: cached arrays must not be modified."""
-    tableau.flags.writeable = False
-    return tableau
+    array.flags.writeable = False
+    return array
 
 
-def coordonnees(n=config.N_PUP):
+def coordinates(n=config.N_PUP):
     """x, y in units of D, centred between pixels: x runs from −0.5 to 0.5."""
-    centre = (n - 1) / 2.0
-    y, x = (np.mgrid[:n, :n] - centre) / n
+    center = (n - 1) / 2.0
+    y, x = (np.mgrid[:n, :n] - center) / n
     return x, y
 
 
 @lru_cache
-def pupille(n=config.N_PUP):
+def pupil(n=config.N_PUP):
     """The pupil disc, n px across."""
-    x, y = coordonnees(n)
-    return _figer((np.hypot(x, y) < 0.5).astype(float))
+    x, y = coordinates(n)
+    return _freeze((np.hypot(x, y) < 0.5).astype(float))
 
 
 @lru_cache
 def zone(n=config.N_PUP):
     """The disc where the rms are read: the whole pupil (GHOST has no ZELDA)."""
-    return _figer(pupille(n) > 0)
+    return _freeze(pupil(n) > 0)
 
 
-def disque(n, diametre_px, centre_x=0.0, centre_y=0.0, sur=8):
+def disk(n, diameter_px, center_x=0.0, center_y=0.0, oversample=8):
     """A disc on n×n px, each pixel weighted by the fraction of its area covered.
 
-    The centre is shifted by (centre_x, centre_y) px from the centre of the
+    The centre is shifted by (center_x, center_y) px from the centre of the
     grid. The grey-level edge keeps a mask from changing by one-pixel jumps.
     """
-    milieu = (n - 1) / 2.0
-    positions = (np.arange(n * sur) + 0.5) / sur - 0.5 - milieu
-    yy, xx = np.meshgrid(positions - centre_y, positions - centre_x, indexing='ij')
-    dedans = np.hypot(xx, yy) < diametre_px / 2.0
-    return dedans.reshape(n, sur, n, sur).mean(axis=(1, 3))
+    middle = (n - 1) / 2.0
+    positions = (np.arange(n * oversample) + 0.5) / oversample - 0.5 - middle
+    yy, xx = np.meshgrid(positions - center_y, positions - center_x, indexing='ij')
+    inside = np.hypot(xx, yy) < diameter_px / 2.0
+    return inside.reshape(n, oversample, n, oversample).mean(axis=(1, 3))
 
 
 def phase_rad(opd_nm):
@@ -66,33 +66,33 @@ def phase_rad(opd_nm):
 
 
 # ----------------------------------------------------------------- the MFT
-def matrice_mft(n_pup, n_foyer, pas_ld):
-    """The matrix A of the MFT, focal plane centred on the axis, sampled every `pas_ld` λ/D.
+def mft_matrix(n_pup, n_focal, step_ld):
+    """The matrix A of the MFT, focal plane centred on the axis, sampled every `step_ld` λ/D.
 
     E_focal = A · E · Aᵀ / n_pup², the continuous Fourier transform of the
     pupil with dx = 1/n_pup; at zero phase, E_focal(0) is the pupil area in
     units of D².
     """
     x = (np.arange(n_pup) - (n_pup - 1) / 2.0) / n_pup
-    u = (np.arange(n_foyer) - (n_foyer - 1) / 2.0) * pas_ld
+    u = (np.arange(n_focal) - (n_focal - 1) / 2.0) * step_ld
     return np.exp(-2j * np.pi * np.outer(u, x))
 
 
-def vers_foyer(champ, matrice):
+def to_focal(field, matrix):
     """From the pupil to the focal plane."""
-    n = champ.shape[-1]
-    return matrice @ champ @ matrice.T / n ** 2
+    n = field.shape[-1]
+    return matrix @ field @ matrix.T / n ** 2
 
 
-def vers_pupille(champ_foyer, matrice, pas_ld):
-    """From the focal plane to the pupil: the continuous inverse, du = pas_ld."""
-    return pas_ld ** 2 * (matrice.conj().T @ champ_foyer @ matrice.conj())
+def to_pupil(focal_field, matrix, step_ld):
+    """From the focal plane to the pupil: the continuous inverse, du = step_ld."""
+    return step_ld ** 2 * (matrix.conj().T @ focal_field @ matrix.conj())
 
 
 # ---------------------------------------------- the shifted focal-plane mask
 def tilt_nm(dx_ld, dy_ld, n=config.N_PUP):
     """The OPD that moves the PSF by (dx, dy) λ/D."""
-    x, y = coordonnees(n)
+    x, y = coordinates(n)
     return config.LAMBDA * 1e9 * (dx_ld * x + dy_ld * y)
 
 
@@ -103,26 +103,26 @@ def defocus_nm(dz_mm, n=config.N_PUP):
     pupil. At F/22.4, 1 mm gives 249 nm PV, i.e. 72 nm rms of Z4: GHOST's focus
     is sixteen times more sensitive than MITHiC's (F/90).
     """
-    x, y = coordonnees(n)
+    x, y = coordinates(n)
     w020_nm = dz_mm * 1e-3 / (8 * config.F_RATIO ** 2) * 1e9
     return -w020_nm * 4 * (x ** 2 + y ** 2)
 
 
 @lru_cache
-def phase_masque_nm(decalage, n=config.N_PUP):
+def mask_phase_nm(offset, n=config.N_PUP):
     """The phase to put in front of the centred mask to simulate the shifted mask.
 
     A mask shifted by +s λ/D sees the PSF shifted by −s: a tilt of −s. Its
     displacement along z is the defocus of `defocus_nm`. Behind the mask, the
     opposite must be applied (the beam itself has not moved): it falls on the Lyot stop.
     """
-    sx = decalage.dx_um / config.LAMBDA_F_UM
-    sy = decalage.dy_um / config.LAMBDA_F_UM
-    return _figer(tilt_nm(-sx, -sy, n) + defocus_nm(decalage.dz_mm, n))
+    sx = offset.dx_um / config.LAMBDA_F_UM
+    sy = offset.dy_um / config.LAMBDA_F_UM
+    return _freeze(tilt_nm(-sx, -sy, n) + defocus_nm(offset.dz_mm, n))
 
 
 # ----------------------------------------------------- the Zernike polynomials
-def noll_vers_nm(j):
+def noll_to_nm(j):
     """The Noll index j (1 = piston) as (n, m): m > 0 for cos(mθ), m < 0 for sin."""
     n = int((-1 + np.sqrt(8 * (j - 1) + 1)) / 2)
     k = n % 2
@@ -134,68 +134,68 @@ def noll_vers_nm(j):
 
 def zernike(j, n=config.N_PUP):
     """The Zernike of Noll index j on the pupil, normalised to 1 nm rms (Noll 1976), zero outside."""
-    ordre, m = noll_vers_nm(j)
-    x, y = coordonnees(n)
+    order, m = noll_to_nm(j)
+    x, y = coordinates(n)
     r, theta = 2 * np.hypot(x, y), np.arctan2(y, x)
-    radial = sum((-1) ** k * factorial(ordre - k)
-                 / (factorial(k) * factorial((ordre + abs(m)) // 2 - k) * factorial((ordre - abs(m)) // 2 - k))
-                 * r ** (ordre - 2 * k) for k in range((ordre - abs(m)) // 2 + 1))
+    radial = sum((-1) ** k * factorial(order - k)
+                 / (factorial(k) * factorial((order + abs(m)) // 2 - k) * factorial((order - abs(m)) // 2 - k))
+                 * r ** (order - 2 * k) for k in range((order - abs(m)) // 2 + 1))
     if m == 0:
-        carte = np.sqrt(ordre + 1) * radial
+        opd_map = np.sqrt(order + 1) * radial
     elif m > 0:
-        carte = np.sqrt(2 * (ordre + 1)) * radial * np.cos(m * theta)
+        opd_map = np.sqrt(2 * (order + 1)) * radial * np.cos(m * theta)
     else:
-        carte = np.sqrt(2 * (ordre + 1)) * radial * np.sin(-m * theta)
-    return carte * pupille(n)
+        opd_map = np.sqrt(2 * (order + 1)) * radial * np.sin(-m * theta)
+    return opd_map * pupil(n)
 
 
 @lru_cache
-def _projecteur(modes, n=config.N_PUP):
+def _projector(modes, n=config.N_PUP):
     """The pseudo-inverse of the Zernike `modes` (tuple of Noll indices) on the pupil."""
-    dedans = pupille(n) > 0
-    base = np.stack([zernike(j, n)[dedans] for j in modes], 1)
-    return _figer(np.linalg.pinv(base)), _figer(base)
+    inside = pupil(n) > 0
+    basis = np.stack([zernike(j, n)[inside] for j in modes], 1)
+    return _freeze(np.linalg.pinv(basis)), _freeze(basis)
 
 
-def projeter(carte, modes, n=config.N_PUP):
+def project(opd_map, modes, n=config.N_PUP):
     """The coefficients (nm rms) of the Zernike `modes` in the map, by least squares."""
-    projecteur, _ = _projecteur(tuple(modes), n)
-    return projecteur @ carte[pupille(n) > 0]
+    projector, _ = _projector(tuple(modes), n)
+    return projector @ opd_map[pupil(n) > 0]
 
 
-def sans_modes(carte, modes, n=config.N_PUP):
+def remove_modes(opd_map, modes, n=config.N_PUP):
     """The map without the Zernike `modes` (least squares on the pupil), zero outside."""
-    projecteur, base = _projecteur(tuple(modes), n)
-    dedans = pupille(n) > 0
-    valeurs = carte[dedans]
-    sortie = np.zeros_like(carte)
-    sortie[dedans] = valeurs - base @ (projecteur @ valeurs)
-    return sortie
+    projector, basis = _projector(tuple(modes), n)
+    inside = pupil(n) > 0
+    values = opd_map[inside]
+    result = np.zeros_like(opd_map)
+    result[inside] = values - basis @ (projector @ values)
+    return result
 
 
-def sans_piston_tip_tilt(carte, n=config.N_PUP):
+def remove_piston_tip_tilt(opd_map, n=config.N_PUP):
     """The map without piston or tip/tilt (least squares on the pupil), zero outside."""
-    return sans_modes(carte, (1, 2, 3), n)
+    return remove_modes(opd_map, (1, 2, 3), n)
 
 
-def rms(carte, n=config.N_PUP):
+def rms(opd_map, n=config.N_PUP):
     """The rms, piston and tip/tilt removed, read on the pupil."""
-    return float(np.std(sans_piston_tip_tilt(carte, n)[zone(n)]))
+    return float(np.std(remove_piston_tip_tilt(opd_map, n)[zone(n)]))
 
 
-def ecran(rms_nm, exposant=2.0, f_min=1.0, f_max=None, graine=0, n=config.N_PUP):
-    """A random phase screen, PSD in f^−exposant between f_min and f_max c/p.
+def phase_screen(rms_nm, exponent=2.0, f_min=1.0, f_max=None, seed=0, n=config.N_PUP):
+    """A random phase screen, PSD in f^−exponent between f_min and f_max c/p.
 
     Drawn on a grid twice as large (no visible periodicity), piston and
     tip/tilt removed, scaled to `rms_nm` on the pupil.
     """
-    rng = np.random.default_rng(graine)
-    frequences = np.fft.fftfreq(2 * n) * n
-    f = np.hypot(*np.meshgrid(frequences, frequences, indexing='ij'))
+    rng = np.random.default_rng(seed)
+    frequencies = np.fft.fftfreq(2 * n) * n
+    f = np.hypot(*np.meshgrid(frequencies, frequencies, indexing='ij'))
     f_max = n / 2.0 if f_max is None else f_max
-    dans_bande = (f >= f_min) & (f <= f_max)
-    amplitude = np.where(dans_bande, np.where(f > 0, f, 1.0) ** (-exposant / 2.0), 0.0)
-    bruit = rng.normal(size=f.shape) + 1j * rng.normal(size=f.shape)
-    carte = np.real(np.fft.ifft2(bruit * amplitude))[:n, :n]
-    carte = sans_piston_tip_tilt(carte, n)
-    return carte * rms_nm / np.std(carte[zone(n)])
+    in_band = (f >= f_min) & (f <= f_max)
+    amplitude = np.where(in_band, np.where(f > 0, f, 1.0) ** (-exponent / 2.0), 0.0)
+    noise = rng.normal(size=f.shape) + 1j * rng.normal(size=f.shape)
+    opd_map = np.real(np.fft.ifft2(noise * amplitude))[:n, :n]
+    opd_map = remove_piston_tip_tilt(opd_map, n)
+    return opd_map * rms_nm / np.std(opd_map[zone(n)])

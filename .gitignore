@@ -5,7 +5,7 @@ __pycache__/
 *.egg-info/
 
 # The figures the simulations write (plot=True): they can be made again
-resultats/
+results/
 
 # The Python environment, if it is created inside the folder (python -m venv .venv)
 .venv/
