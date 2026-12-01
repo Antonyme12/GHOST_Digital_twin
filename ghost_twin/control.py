@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import config, coronagraph, dm, optics
+from . import cameras, config, coronagraph, dm, optics
 
 
 @dataclass(frozen=True)
@@ -227,6 +227,23 @@ def actuator_probes(r_in=config.R_IN, r_out=config.R_OUT, n_probes=2,
     return np.array(probes_)
 
 
+def central_probes(n_probes=3, amplitude_nm=config.PROBE_UNITS * config.NM_PER_UNIT):
+    """Single-actuator probes on the actuators closest to the centre of the grid.
+
+    The first three are (11, 11), (12, 11) and (11, 12): one step in x and one in y.
+    Two neighbours alone give parallel fields along a whole line of the image,
+    where Re E and Im E cannot be separated; the third one removes that line.
+    Returns (n_probes, n_act).
+    """
+    gx, gy = dm.bench_grid()
+    k = dm.active_actuators()
+    distance = np.hypot(gx[k] - config.GRID_CENTER, gy[k] - config.GRID_CENTER)
+    order = np.lexsort((gx[k], gy[k], np.round(distance, 6)))       # the closest first, then row by row
+    probes_ = np.zeros((n_probes, len(k)))
+    probes_[np.arange(n_probes), order[:n_probes]] = amplitude_nm
+    return probes_
+
+
 probes = sinc_probes
 
 
@@ -266,6 +283,13 @@ def dig_iefc(bench, state, matrix, modes, zone_, probes_, rcond=config.RCOND, ga
 
 
 # ------------------------------------------------ realistic EFC: pair-wise probing
+def _probe_fields(probes_, zone_, model_bench):
+    """ΔE_s over the zone for each probe s, computed on the model: (n_zone, n_probes) complex."""
+    return np.stack([(coronagraph.field(dm.opd_map(s, model_bench), model_bench)
+                      - coronagraph.field(dm.opd_map(-s, model_bench), model_bench))[zone_] / 2
+                     for s in probes_], axis=1)
+
+
 def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config.Bench(), noise=None,
                        reg_pwp=1e-2):
     """The complex field over the zone, estimated by pair-wise probing (Give'on et al. 2011).
@@ -287,9 +311,7 @@ def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config
         return (noise(img) if noise is not None else img)[zone_]
 
     differences = np.stack([expose(command + s) - expose(command - s) for s in probes_], axis=1)
-    probe_fields = np.stack([(coronagraph.field(dm.opd_map(s, model_bench), model_bench)
-                              - coronagraph.field(dm.opd_map(-s, model_bench), model_bench))[zone_] / 2
-                             for s in probes_], axis=1)                     # (n_zone, n_probes)
+    probe_fields = _probe_fields(probes_, zone_, model_bench)              # (n_zone, n_probes)
     a = np.stack([probe_fields.real, probe_fields.imag], axis=-1)          # (n_zone, n_probes, 2)
     ata = np.einsum('kpi,kpj->kij', a, a)
     atb = np.einsum('kpi,kp->ki', a, differences / 4)
@@ -316,3 +338,106 @@ def real_efc(bench, state, matrix, modes, zone_, probes_, model_bench=config.Ben
     return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'real_efc', plot,
                 f"rcond = {rcond}   pair-wise probing: {len(probes_)} probes   "
                 f"noise = {'yes' if noise else 'no'}")
+
+
+# ------------------------------------ coherent and incoherent light, pixel by pixel
+@dataclass(frozen=True)
+class CoherentLight:
+    """One image split pixel by pixel: maps of N_FOCAL², NaN where nothing is estimated.
+
+    E_real, E_imag: the coherent field, in √contrast
+    coherent      : |E|², in contrast
+    incoherent    : total − |E|², in contrast
+    """
+    E_real: np.ndarray
+    E_imag: np.ndarray
+    coherent: np.ndarray
+    incoherent: np.ndarray
+
+
+def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0, -10.0, 10.0), probes_=None,
+                   n_average=2, noise=False, model_bench=config.Bench(), min_probe=0.1, seed=0):
+    """The image of the current state, split into coherent and incoherent light, pixel by pixel.
+
+    Classical pair-wise probing (`estimate_field_pwp`) gives E in each pixel of the roi;
+    then coherent = |E|² and incoherent = total − |E|².
+
+    roi        : (u_min, u_max, v_min, v_max) in λ/D, or a boolean mask such as `coronagraph.zone()`
+    probes_    : (n_probes, n_act) in nm; by default `central_probes()`, three single actuators
+    exposure_us, n_average: the exposure and the number of averaged frames. They only act with
+                 noise=True (the camera of cameras.py): the ideal image has no exposure time
+    min_probe  : two probes give Re E and Im E only if their fields point in different directions.
+                 A pixel is kept if, for its best pair of probes, the part of the weaker field
+                 that is perpendicular to the other reaches `min_probe` times the median probe
+                 amplitude. Elsewhere the four maps are NaN, and also where a probed frame
+                 would reach the camera ceiling (noise=True)
+
+    The simulation has no incoherent light: here `incoherent` is the error of the estimate.
+    Measured without noise over ±10 λ/D: exact when there is no static aberration; with the
+    40 nm of `initial_state`, which the model does not know, |E|² is off by about 25 % per
+    pixel (median) and the mean coherent light is 6 % too low.
+    Returns a CoherentLight.
+    """
+    # 1. the pixels where the light is split
+    u, v = coronagraph.focal_coordinates()                    # u, v of every pixel of the image, in λ/D
+    if np.ndim(roi) == 2:                                     # the roi is already a mask
+        zone_ = np.asarray(roi, dtype=bool)
+    else:                                                     # the roi is four numbers
+        u_min, u_max, v_min, v_max = roi
+        zone_ = (u >= u_min) & (u <= u_max) & (v >= v_min) & (v <= v_max)
+
+    # 2. the probes
+    if probes_ is None:
+        probes_ = central_probes()                            # three single actuators at the centre
+    probes_ = np.asarray(probes_, dtype=float)                # (n_probes, n_act), in nm
+
+    # 3. the camera
+    if noise:
+        rng = np.random.default_rng(seed)                     # the random numbers of the noise
+
+        def camera(img):                                      # ideal image -> image seen by the camera
+            return cameras.science(img, rng, exposure_us, n_average=n_average)
+    else:
+        camera = None                                         # no camera: the images stay ideal
+
+    # 4. the image without probe
+    total_image = coronagraph.image(state.phase(bench), bench)    # in contrast, N_FOCAL x N_FOCAL
+    if noise:
+        total_image = camera(total_image)
+    total = total_image[zone_]                                # only the pixels of the roi: (n_pixels,)
+
+    # 5. the coherent field, by pair-wise probing
+    e = estimate_field_pwp(bench, state, state.command, probes_, zone_, model_bench, camera, reg_pwp=1e-6)
+    e_real = e.real                                           # Re E in each pixel
+    e_imag = e.imag                                           # Im E in each pixel
+    coherent = e_real ** 2 + e_imag ** 2                      # |E|²
+    incoherent = total - coherent                             # what the field does not explain
+
+    # 6. the pixels we can trust: at least two probe fields must point in different directions
+    fields = _probe_fields(probes_, zone_, model_bench)       # ΔE of each probe, from the model: (n_pixels, n_probes)
+    amplitude = np.abs(fields)                                # |ΔE| of each probe in each pixel
+    n_probes = fields.shape[1]
+    perpendicular = np.zeros(len(total))                      # the best pair found so far, in each pixel
+    for i in range(n_probes):
+        for j in range(i + 1, n_probes):                      # every pair of probes (i, j)
+            area = np.abs(np.imag(np.conj(fields[:, i]) * fields[:, j]))    # |ΔE_i| |ΔE_j| sin(angle between them)
+            stronger = np.maximum(amplitude[:, i], amplitude[:, j])         # the stronger field of the two
+            part = area / np.maximum(stronger, 1e-30)                       # the weaker field × sin(angle)
+            perpendicular = np.maximum(perpendicular, part)                 # keep the best pair
+    keep = perpendicular >= min_probe * np.median(amplitude)  # large enough next to a typical probe
+
+    # 7. with the camera, no pixel may saturate
+    if noise:
+        dark = cameras.BIAS_ADU + cameras.DARK_ADU_PER_S * exposure_us * 1e-6           # ADU without light
+        ceiling = (cameras.MAX_ADU - dark) / (cameras.PEAK_ADU_PER_US * exposure_us)    # the 16-bit ceiling, in contrast
+        strongest_probe = np.max(amplitude, axis=1)                                      # the largest |ΔE| in each pixel
+        brightest_frame = (np.sqrt(np.clip(total, 0.0, None)) + strongest_probe) ** 2   # the brightest probed frame
+        keep = keep & (brightest_frame < ceiling)
+
+    # 8. the four maps
+    def to_map(values):                                       # (n_pixels,) -> an image, NaN where nothing is kept
+        image_map = np.full(zone_.shape, np.nan)              # an image full of NaN
+        image_map[zone_] = np.where(keep, values, np.nan)     # the kept pixels of the roi
+        return image_map
+
+    return CoherentLight(to_map(e_real), to_map(e_imag), to_map(coherent), to_map(incoherent))
