@@ -60,6 +60,16 @@ def add_residual(state, rms_nm=4.0, channel='static', exponent=2.0, f_min=1.0, f
     raise ValueError("channel: 'static' or 'slm'")
 
 
+def image(bench, state, command=None):
+    """The coronagraphic image for a DM command, in contrast (N_FOCAL x N_FOCAL).
+
+    command: n_act nm of OPD; None means the command of the state.
+    Every loop asks for its images here, and nowhere else.
+    """
+    phase = state.phase(bench, command)        # the phase in front of the coronagraph, in nm
+    return coronagraph.image(phase, bench)     # the image, in contrast
+
+
 # --------------------------------------------------- the bench control modes
 def control_frequencies(r_in=config.R_IN, r_out=config.R_OUT, margin=config.MODE_MARGIN, rect=False):
     """The frequencies (fx, fy) of the control basis, from low to high (bench_iefc.control_mode_freqs).
@@ -151,7 +161,7 @@ def _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, stage, plot
     command = state.command
     history = list(state.history)
     for iteration in range(n_iter + 1):
-        img = coronagraph.image(state.phase(bench, command), bench)
+        img = image(bench, state, command)
         history.append(dict(stage=stage, iteration=iteration, contrast=coronagraph.contrast(img, zone_)))
         if iteration == n_iter:
             break
@@ -250,8 +260,8 @@ probes = sinc_probes
 
 def _iefc_measurement(bench, state, command, probes_, zone_):
     """[I(c + s_p) − I(c − s_p)] over the zone, for each probe: nothing but images (bench_pwp)."""
-    return np.concatenate([coronagraph.image(state.phase(bench, command + probe), bench)[zone_]
-                           - coronagraph.image(state.phase(bench, command - probe), bench)[zone_]
+    return np.concatenate([image(bench, state, command + probe)[zone_]
+                           - image(bench, state, command - probe)[zone_]
                            for probe in probes_])
 
 
@@ -308,7 +318,7 @@ def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config
     Returns (n_zone,) complex.
     """
     def expose(exposure_command):
-        img = coronagraph.image(state.phase(bench, exposure_command), bench)
+        img = image(bench, state, exposure_command)
         return (noise(img) if noise is not None else img)[zone_]
 
     differences = np.stack([expose(command + s) - expose(command - s) for s in probes_], axis=1)
@@ -411,7 +421,7 @@ def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0
         camera = None                                         # no camera: the images stay ideal
 
     # 4. the image without probe
-    total_image = coronagraph.image(state.phase(bench), bench)    # in contrast, N_FOCAL x N_FOCAL
+    total_image = image(bench, state)                         # in contrast, N_FOCAL x N_FOCAL
     if noise:
         total_image = camera(total_image)
     total = total_image[zone_]                                # only the pixels of the roi: (n_pixels,)
