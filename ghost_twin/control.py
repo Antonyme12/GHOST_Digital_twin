@@ -60,14 +60,25 @@ def add_residual(state, rms_nm=4.0, channel='static', exponent=2.0, f_min=1.0, f
     raise ValueError("channel: 'static' or 'slm'")
 
 
-def image(bench, state, command=None):
+def image(bench, state, command=None, noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None):
     """The coronagraphic image for a DM command, in contrast (N_FOCAL x N_FOCAL).
 
-    command: n_act nm of OPD; None means the command of the state.
+    command    : n_act nm of OPD; None means the command of the state
+    noise      : False gives the ideal image; True gives the image seen by the science camera
+                 (cameras.py: photon and read noise, 16-bit ceiling, dark subtracted)
+    exposure_us, n_average: the exposure and the number of averaged frames. They only act with
+                 noise=True: the ideal image has no exposure time
+    rng        : the random generator of the noise. None draws a new one: the noise then
+                 changes from one run to the next, as on a real camera
     Every loop asks for its images here, and nowhere else.
     """
-    phase = state.phase(bench, command)        # the phase in front of the coronagraph, in nm
-    return coronagraph.image(phase, bench)     # the image, in contrast
+    phase = state.phase(bench, command)                  # the phase in front of the coronagraph, in nm
+    ideal = coronagraph.image(phase, bench)              # the ideal image, in contrast
+    if not noise:
+        return ideal                                     # no camera: the ideal image
+    if rng is None:
+        rng = np.random.default_rng()                    # a new generator: the noise changes at each run
+    return cameras.science(ideal, rng, exposure_us, n_average=n_average)    # the image seen by the camera
 
 
 # --------------------------------------------------- the bench control modes
@@ -301,8 +312,8 @@ def _probe_fields(probes_, zone_, model_bench):
                      for s in probes_], axis=1)
 
 
-def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config.Bench(), noise=None,
-                       reg_pwp=1e-2):
+def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config.Bench(), noise=False,
+                       exposure_us=cameras.T_CORO_US, n_average=1, rng=None, reg_pwp=1e-2):
     """The complex field over the zone, estimated by pair-wise probing (Give'on et al. 2011).
 
     For each probe s, two images with the command ± s: I(c + s) − I(c − s) = 4·Re(E·ΔE_s*),
@@ -312,14 +323,14 @@ def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config
     The model is the one we would have on the bench: it does not know the aberrations
     and assumes a flat beam, and its DM and masks are those of `model_bench` (nominal by
     default), not necessarily those of the bench (`bench`).
-    noise: None, or a function image → noisy image (for instance
-    `lambda img: cameras.science(img, rng)`), applied to each frame.
+    noise, exposure_us, n_average, rng: the camera, passed as they are to `image` for each
+    frame (noise=False: ideal images).
     reg_pwp: the per-pixel regularisation, relative to the median energy of the probes.
     Returns (n_zone,) complex.
     """
     def expose(exposure_command):
-        img = image(bench, state, exposure_command)
-        return (noise(img) if noise is not None else img)[zone_]
+        img = image(bench, state, exposure_command, noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
+        return img[zone_]
 
     differences = np.stack([expose(command + s) - expose(command - s) for s in probes_], axis=1)
     probe_fields = _probe_fields(probes_, zone_, model_bench)              # (n_zone, n_probes)
@@ -334,17 +345,20 @@ def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config
 
 
 def real_efc(bench, state, matrix, modes, zone_, probes_, model_bench=config.Bench(), rcond=config.RCOND,
-             gain=config.GAIN, n_iter=10, noise=None, plot=False):
+             gain=config.GAIN, n_iter=10, noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None,
+             plot=False):
     """EFC as on the bench: the field estimated by pair-wise probing, the model Jacobian.
 
     matrix: the Jacobian, to be computed on the model (for instance `efc_jacobian(model_bench, model_state, ...)`).
     Each iteration costs 2 frames per probe. Compare with `ideal_efc` (the true field) and
     with `dig_iefc` (no model).
+    noise, exposure_us, n_average, rng: the camera, passed as they are to `estimate_field_pwp`.
     """
     inverse = reconstructor(matrix, rcond)
 
     def measure(command):
-        e = estimate_field_pwp(bench, state, command, probes_, zone_, model_bench, noise)
+        e = estimate_field_pwp(bench, state, command, probes_, zone_, model_bench,
+                               noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
         return np.concatenate([e.real, e.imag])
     return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'real_efc', plot,
                 f"rcond = {rcond}   pair-wise probing: {len(probes_)} probes   "
@@ -376,7 +390,7 @@ class CoherentLight:
 
 
 def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0, -10.0, 10.0), probes_=None,
-                   n_average=2, noise=False, model_bench=config.Bench(), min_probe=0.1, seed=0):
+                   n_average=2, noise=False, model_bench=config.Bench(), min_probe=0.1, rng=None):
     """The image of the current state, split into coherent and incoherent light, pixel by pixel.
 
     Classical pair-wise probing (`estimate_field_pwp`) gives E in each pixel of the roi;
@@ -386,6 +400,7 @@ def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0
     probes_    : (n_probes, n_act) in nm; by default `central_probes()`, three single actuators
     exposure_us, n_average: the exposure and the number of averaged frames. They only act with
                  noise=True (the camera of cameras.py): the ideal image has no exposure time
+    rng        : the random generator of the noise (see `image`); None draws a new one
     min_probe  : two probes give Re E and Im E only if their fields point in different directions.
                  A pixel is kept if, for its best pair of probes, the part of the weaker field
                  that is perpendicular to the other reaches `min_probe` times the median probe
@@ -411,29 +426,19 @@ def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0
         probes_ = central_probes()                            # three single actuators at the centre
     probes_ = np.asarray(probes_, dtype=float)                # (n_probes, n_act), in nm
 
-    # 3. the camera
-    if noise:
-        rng = np.random.default_rng(seed)                     # the random numbers of the noise
-
-        def camera(img):                                      # ideal image -> image seen by the camera
-            return cameras.science(img, rng, exposure_us, n_average=n_average)
-    else:
-        camera = None                                         # no camera: the images stay ideal
-
-    # 4. the image without probe
-    total_image = image(bench, state)                         # in contrast, N_FOCAL x N_FOCAL
-    if noise:
-        total_image = camera(total_image)
+    # 3. the image without probe, in contrast (N_FOCAL x N_FOCAL): ideal, or seen by the camera
+    total_image = image(bench, state, noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
     total = total_image[zone_]                                # only the pixels of the roi: (n_pixels,)
 
-    # 5. the coherent field, by pair-wise probing
-    e = estimate_field_pwp(bench, state, state.command, probes_, zone_, model_bench, camera, reg_pwp=1e-6)
+    # 4. the coherent field, by pair-wise probing
+    e = estimate_field_pwp(bench, state, state.command, probes_, zone_, model_bench,
+                           noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng, reg_pwp=1e-6)
     e_real = e.real                                           # Re E in each pixel
     e_imag = e.imag                                           # Im E in each pixel
     coherent = e_real ** 2 + e_imag ** 2                      # |E|²
     incoherent = total - coherent                             # what the field does not explain
 
-    # 6. the pixels we can trust: at least two probe fields must point in different directions
+    # 5. the pixels we can trust: at least two probe fields must point in different directions
     fields = _probe_fields(probes_, zone_, model_bench)       # ΔE of each probe, from the model: (n_pixels, n_probes)
     amplitude = np.abs(fields)                                # |ΔE| of each probe in each pixel
     n_probes = fields.shape[1]
@@ -446,7 +451,7 @@ def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0
             perpendicular = np.maximum(perpendicular, part)                 # keep the best pair
     keep = perpendicular >= min_probe * np.median(amplitude)  # large enough next to a typical probe
 
-    # 7. with the camera, no pixel may saturate
+    # 6. with the camera, no pixel may saturate
     if noise:
         dark = cameras.BIAS_ADU + cameras.DARK_ADU_PER_S * exposure_us * 1e-6           # ADU without light
         ceiling = (cameras.MAX_ADU - dark) / (cameras.PEAK_ADU_PER_US * exposure_us)    # the 16-bit ceiling, in contrast
@@ -454,7 +459,7 @@ def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0
         brightest_frame = (np.sqrt(np.clip(total, 0.0, None)) + strongest_probe) ** 2   # the brightest probed frame
         keep = keep & (brightest_frame < ceiling)
 
-    # 8. the four maps
+    # 7. the four maps
     def to_map(values):                                       # (n_pixels,) -> an image, NaN where nothing is kept
         image_map = np.full(zone_.shape, np.nan)              # an image full of NaN
         image_map[zone_] = np.where(keep, values, np.nan)     # the kept pixels of the roi
