@@ -233,6 +233,7 @@ def central_probes(n_probes=3, amplitude_nm=config.PROBE_UNITS * config.NM_PER_U
     The first three are (11, 11), (12, 11) and (11, 12): one step in x and one in y.
     Two neighbours alone give parallel fields along a whole line of the image,
     where Re E and Im E cannot be separated; the third one removes that line.
+    Cost time :1 probe more= 4 more images
     Returns (n_probes, n_act).
     """
     gx, gy = dm.bench_grid()
@@ -339,10 +340,19 @@ def real_efc(bench, state, matrix, modes, zone_, probes_, model_bench=config.Ben
                 f"rcond = {rcond}   pair-wise probing: {len(probes_)} probes   "
                 f"noise = {'yes' if noise else 'no'}")
 
+#######################################################################################################################################
+
+
+#servus, to what extent can we increase the contrast?
+#at best, we are limited by the bench: the incoherent light
+# the best way to quantify it is to measure it.
+# We use the PWP pix/pix estimation
 
 # ------------------------------------ coherent and incoherent light, pixel by pixel
 @dataclass(frozen=True)
 class CoherentLight:
+    # Creating a class just to simply the access to the following matrices
+    #calling them directly by their names
     """One image split pixel by pixel: maps of N_FOCAL², NaN where nothing is estimated.
 
     E_real, E_imag: the coherent field, in √contrast
