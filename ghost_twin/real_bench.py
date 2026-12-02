@@ -3,41 +3,52 @@
 The real GHOST bench, seen from the twin.
 
 This is the only file that talks to the hardware and that knows its units (ADU,
-sensor pixels). The rest of the twin keeps its own: nm, λ/D, contrast.
+sensor pixels, mirror units). The rest of the twin keeps its own: nm, λ/D, contrast.
 
-It needs the Thorlabs camera library (`thorlabs_tsi_sdk`), installed on the bench
-PC only. The library is imported when a RealBench is created, never before: the
-rest of the twin runs on any computer.
+It needs two libraries that are installed on the bench PC only: `thorlabs_tsi_sdk`
+(the science camera) and `CacaoInterfaceWrap` (the deformable mirror). They are
+imported when they are used, never before: the rest of the twin runs on any computer.
 
-    bench = RealBench()                      # opens the science camera
+    bench = RealBench()                      # opens the science camera, whole sensor
     exposure_us = bench.set_exposure(2000)   # in µs; returns what the camera accepted
-    img = bench.raw_image(n_average=5)       # ADU, 128 x 128
+    img = bench.raw_image(n_average=5)       # ADU
+    bench.connect_dm()                       # opens the mirror; nothing is sent
+    bench.send_command(command_nm)           # the mirror holds flat + command
+    bench.flat()                             # back to the flat
     bench.close()                            # always, at the end
 
 Only one program can hold the camera: close the old GUI before, and call
 `close()` before opening it again.
 """
+import time
+
 import numpy as np
 
-# --- the window read on the sensor of the science camera -----------------------
-CAMERA_CENTER_X = 892                    # px on the sensor, where the PSF falls (bench code: approxcenx = 992 - 100)
-CAMERA_CENTER_Y = 444                    # px on the sensor (bench code: approxceny)
-CAMERA_SIZE = 128                        # px, the side of the window (bench code: rawimsize)
+from . import config, dm
+
+# --- the science camera ----------------------------------------------------------
+CAMERA_SIZE = 128                        # px, the side of the window read around the star (bench code: rawimsize)
 CAMERA_TIMEOUT_MS = 2000                 # ms, the longest wait for one frame
+CAMERA_MAX_ADU = 65535                   # 16 bits: a pixel at this value is saturated
+
+# --- the deformable mirror -------------------------------------------------------
+MAX_OFFSET_UNITS = 0.05                  # mirror units: the largest move allowed around the flat (93 nm of OPD)
+DM_SETTLE_S = 0.002                      # s, the wait after a command: the mirror follows in about 1 ms (audit of 03/08)
 
 
-def camera_window(center_x=CAMERA_CENTER_X, center_y=CAMERA_CENTER_Y, size=CAMERA_SIZE):
-    """The window read on the sensor: (left, top, right, bottom) in px, both ends included.
+def camera_window(center_x, center_y, size=CAMERA_SIZE):
+    """A window of `size` px around a point of the sensor: (left, top, right, bottom), both ends included.
 
-    The corner is rounded to a multiple of 4 px, as the bench code does (connect_TLcam).
+    The corner is rounded to a multiple of 4 px, as the bench code does (connect_TLcam):
+    the point is then within 2 px of the middle of the window.
     """
-    left = int(np.rint((center_x - size / 2) / 4) * 4)       # 828 for the default values
-    top = int(np.rint((center_y - size / 2) / 4) * 4)        # 380
-    return (left, top, left + size - 1, top + size - 1)      # (828, 380, 955, 507)
+    left = int(np.rint((center_x - size / 2) / 4) * 4)
+    top = int(np.rint((center_y - size / 2) / 4) * 4)
+    return (left, top, left + size - 1, top + size - 1)
 
 
 class RealBench:
-    """The science camera of the bench. The deformable mirror comes in a later step: here it is not touched."""
+    """The science camera and the deformable mirror of the bench."""
 
     def __init__(self, camera_index=0):
         # 1. the camera library: it only exists on the bench PC
@@ -51,16 +62,38 @@ class RealBench:
             cameras = self.sdk.discover_available_cameras()     # the serial numbers of the cameras found
             if not cameras:
                 raise RuntimeError('No camera detected: is another program (the old GUI) still connected?')
-            # 3. open the science camera and read only the window around the PSF
+            # 3. open the science camera and read the whole sensor
             self.camera = self.sdk.open_camera(cameras[camera_index])
             self.camera.image_poll_timeout_ms = CAMERA_TIMEOUT_MS
-            self.camera.roi = camera_window()
-            self.window = tuple(self.camera.roi)                # what the camera accepted: (left, top, right, bottom)
+            self.set_window()
         except Exception:
             self.sdk.dispose()                                  # a failed connection must not keep the library busy
             raise
         # 4. the exposure the camera has now, in µs
         self.exposure_us = int(self.camera.exposure_time_us)
+        # 5. the mirror is not connected yet: see connect_dm
+        self.dm_send = None
+        self.dm_read = None
+
+    # ------------------------------------------------------------------ the camera
+    def sensor_size(self):
+        """(width, height) of the whole sensor, in px."""
+        return int(self.camera.sensor_width_pixels), int(self.camera.sensor_height_pixels)
+
+    def set_window(self, center=None, size=CAMERA_SIZE):
+        """Chooses the part of the sensor that the camera reads.
+
+        center: None reads the whole sensor; (x, y) in sensor px reads `size` x `size` px around it.
+        Returns the window the camera accepted: (left, top, right, bottom), both ends included.
+        """
+        if center is None:
+            width, height = self.sensor_size()
+            asked = (0, 0, width - 1, height - 1)               # the whole sensor
+        else:
+            asked = camera_window(center[0], center[1], size)   # a small window around the point
+        self.camera.roi = asked                                 # ask
+        self.window = tuple(self.camera.roi)                    # read back what the camera accepted
+        return self.window
 
     def set_exposure(self, exposure_us):
         """Sets the exposure, in µs, and returns the one the camera accepted.
@@ -73,9 +106,9 @@ class RealBench:
         return self.exposure_us
 
     def raw_image(self, n_average=1):
-        """One image in ADU, (CAMERA_SIZE, CAMERA_SIZE): the mean of `n_average` frames.
+        """One image of the window, in ADU: the mean of `n_average` frames.
 
-        Nothing is subtracted: the dark and the normalisation come in the next step.
+        Nothing is subtracted: the dark and the normalisation come in a later step.
         """
         self.camera.frames_per_trigger_zero_for_unlimited = 1   # one frame per trigger
         self.camera.arm(2)                                      # get the camera ready, with room for 2 frames
@@ -91,9 +124,67 @@ class RealBench:
             self.camera.disarm()                                # always release the camera, even after an error
         return np.mean(frames, axis=0)                          # the mean frame
 
-    def close(self):
-        """Releases the camera and its library. Without it, no other program can connect."""
+    # ------------------------------------------------------------------ the mirror
+    def connect_dm(self):
+        """Opens the shared memories of the mirror. Nothing is sent: the mirror does not move."""
         try:
-            self.camera.dispose()                               # the camera
+            import CacaoInterfaceWrap as ciw
+        except ImportError as error:
+            raise ImportError('CacaoInterfaceWrap is not installed: the mirror is only reachable from the bench PC.') from error
+        self.dm_send = ciw.CacaoInterfaceFloat('disturbance_shm')       # where a command is written (float32)
+        self.dm_read = ciw.CacaoInterfaceDouble('clipped_command_2')    # what the mirror was given (float64)
+        self.flat_units = dm.bench_flat()                               # the flat: 492 values between 0 and 1
+
+    def dm_state(self):
+        """What the shared memory of the mirror holds now: 492 values. Reading does not move the mirror."""
+        if self.dm_read is None:
+            raise RuntimeError('The mirror is not connected: call connect_dm() first.')
+        return np.array(self.dm_read.image, dtype=float).ravel()[:len(self.flat_units)]
+
+    def send_command(self, command_nm):
+        """Sends a command to the mirror: the flat plus `command_nm`.
+
+        command_nm: n_act values (484), nm of OPD, in the twin order; zeros give the flat.
+        The command is refused, and nothing is sent, if it moves an actuator by more than
+        MAX_OFFSET_UNITS around the flat or if it leaves the 0..1 range of the mirror.
+        """
+        if self.dm_send is None:
+            raise RuntimeError('The mirror is not connected: call connect_dm() first.')
+        # 1. the command must be complete and finite
+        command_nm = np.asarray(command_nm, dtype=float)
+        if command_nm.shape != (dm.n_actuators(),):
+            raise ValueError(f'The command must have {dm.n_actuators()} values, not {command_nm.shape}: nothing was sent.')
+        if not np.all(np.isfinite(command_nm)):
+            raise ValueError('The command holds NaN or infinite values: nothing was sent.')
+        # 2. from nm to mirror units, and the limit around the flat
+        offset = dm.to_bench(command_nm)                        # 492 values, 0 where the twin has no actuator
+        largest = np.max(np.abs(offset))
+        if largest > MAX_OFFSET_UNITS:
+            raise ValueError(f'The command moves an actuator by {largest * config.NM_PER_UNIT:.0f} nm; '
+                             f'the limit is {MAX_OFFSET_UNITS * config.NM_PER_UNIT:.0f} nm: nothing was sent.')
+        # 3. the mirror receives flat + offset, which must stay between 0 and 1
+        total = self.flat_units + offset
+        if total.min() < 0.0 or total.max() > 1.0:
+            raise ValueError('flat + command leaves the 0..1 range of the mirror: nothing was sent.')
+        # 4. send, then wait for the mirror
+        self.dm_send.send(total)
+        time.sleep(DM_SETTLE_S)
+
+    def flat(self):
+        """Puts the mirror back to its flat."""
+        self.send_command(np.zeros(dm.n_actuators()))
+
+    # -------------------------------------------------------------------- the end
+    def close(self):
+        """Puts the mirror back to its flat (if it is connected), then releases the camera and its library.
+
+        Without it, no other program can connect to the camera.
+        """
+        try:
+            if self.dm_send is not None:
+                self.flat()                                     # never leave a command on the mirror
         finally:
-            self.sdk.dispose()                                  # the library, even if the camera refused
+            try:
+                self.camera.dispose()                           # the camera
+            finally:
+                self.sdk.dispose()                              # the library, even if the camera refused
