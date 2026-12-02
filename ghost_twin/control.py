@@ -9,7 +9,7 @@ the script, as in Morisot.
     modes, frequencies = control_modes()              # the bench Fourier modes
     zone = coronagraph.zone()                         # the 3-5 λ/D half annulus
     G = efc_jacobian(bench, state, modes, zone)
-    state = ideal_efc(bench, state, G, modes, zone)
+    state = efc(bench, state, G, modes, zone)
 
 """
 from dataclasses import dataclass, replace
@@ -79,6 +79,19 @@ def image(bench, state, command=None, noise=False, exposure_us=cameras.T_CORO_US
     if rng is None:
         rng = np.random.default_rng()                    # a new generator: the noise changes at each run
     return cameras.science(ideal, rng, exposure_us, n_average=n_average)    # the image seen by the camera
+
+
+def residuals(bench, state, command=None):
+    """The aberration left in front of the coronagraph, map in nm (N_PUP x N_PUP), zero outside the pupil.
+
+    It is the sum of the three maps of the state: the static aberration, what the SLM injects
+    and the DM map. `optics.rms(residuals(bench, state))` gives its rms in nm.
+    command : n_act nm of OPD; None means the command of the state
+    Only the simulation knows this map: a real bench cannot give it.
+    A deep dark hole does not mean a small residual: the DM adds its own map to dig it.
+    """
+    phase = state.phase(bench, command)                  # static + SLM + DM, in nm
+    return np.where(optics.zone(), phase, 0.0)           # nothing is read outside the pupil
 
 
 # --------------------------------------------------- the bench control modes
@@ -187,20 +200,6 @@ def _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, stage, plot
     return end
 
 
-def ideal_efc(bench, state, matrix, modes, zone_, rcond=config.RCOND, gain=config.GAIN, n_iter=10, plot=False):
-    """Ideal EFC: the true complex field over the zone, read from the simulation, and the Jacobian.
-
-    No bench measures this field: it is the limit of EFC, without estimation
-    error. `real_efc` estimates it by pair-wise probing, as on the bench.
-    plot: True saves the summary to results/dig_efc.png, a path saves it there.
-    """
-    inverse = reconstructor(matrix, rcond)
-
-    def measure(command):
-        return _field_measurement(coronagraph.field(state.phase(bench, command), bench), zone_)
-    return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'efc', plot, f"rcond = {rcond}")
-
-
 # ---------------------------------------------------------------------- iEFC
 def sinc_probes(r_out=config.R_OUT, n_probes=2, amplitude_nm=config.PROBE_UNITS * config.NM_PER_UNIT):
     """The bench sinc probes (bench_probes.sinc_probes_492, Give'on 2011).
@@ -269,42 +268,59 @@ def central_probes(n_probes=3, amplitude_nm=config.PROBE_UNITS * config.NM_PER_U
 probes = sinc_probes
 
 
-def _iefc_measurement(bench, state, command, probes_, zone_):
-    """[I(c + s_p) − I(c − s_p)] over the zone, for each probe: nothing but images (bench_pwp)."""
-    return np.concatenate([image(bench, state, command + probe)[zone_]
-                           - image(bench, state, command - probe)[zone_]
-                           for probe in probes_])
+def _iefc_measurement(bench, state, command, probes_, zone_, noise=False, exposure_us=cameras.T_CORO_US,
+                      n_average=1, rng=None):
+    """[I(c + s_p) − I(c − s_p)] over the zone, for each probe: nothing but images (bench_pwp).
+
+    noise, exposure_us, n_average, rng: the camera, passed as they are to `image` for each frame.
+    """
+    differences = []
+    for probe in probes_:
+        plus = image(bench, state, command + probe, noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
+        minus = image(bench, state, command - probe, noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
+        differences.append(plus[zone_] - minus[zone_])   # what this probe sees, over the zone
+    return np.concatenate(differences)
 
 
-def iefc_matrix(bench, state, modes, zone_, probes_, step_nm=config.MODE_UNITS * config.NM_PER_UNIT):
+def iefc_matrix(bench, state, modes, zone_, probes_, step_nm=config.MODE_UNITS * config.NM_PER_UNIT, noise=False,
+                exposure_us=cameras.T_CORO_US, n_average=1, rng=None):
     """The iEFC matrix, measured from images: four frames per mode and per probe.
 
     Column = [s(c + step·mode) − s(c − step·mode)] / (2·step): the bench column,
     0.5·(s⁺ − s⁻), divided by the mode amplitude.
+    noise, exposure_us, n_average, rng: the camera, passed as they are to `image` for each
+    frame (noise=False: ideal images).
     """
     columns = []
     for mode in modes:
-        plus = _iefc_measurement(bench, state, state.command + step_nm * mode, probes_, zone_)
-        minus = _iefc_measurement(bench, state, state.command - step_nm * mode, probes_, zone_)
+        plus = _iefc_measurement(bench, state, state.command + step_nm * mode, probes_, zone_,
+                                 noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
+        minus = _iefc_measurement(bench, state, state.command - step_nm * mode, probes_, zone_,
+                                  noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
         columns.append((plus - minus) / (2 * step_nm))
     return np.stack(columns, axis=1)
 
 
-def dig_iefc(bench, state, matrix, modes, zone_, probes_, rcond=config.RCOND, gain=config.GAIN,
-             n_iter=10, plot=False):
-    """iEFC: the same loop, measured with probes instead of the model field.
+def iefc(bench, state, matrix, modes, zone_, probes_, rcond=config.RCOND, gain=config.GAIN, n_iter=10,
+         noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None, plot=False):
+    """iEFC: the same loop as EFC, measured with probed images instead of a field, and no model.
 
+    matrix: the matrix measured by `iefc_matrix`. Each iteration costs 2 frames per probe.
+    noise, exposure_us, n_average, rng: the camera, passed as they are to `image` for each
+    frame (noise=False: ideal images).
     plot: True saves the summary to results/dig_iefc.png, a path saves it there.
     """
-    inverse = reconstructor(matrix, rcond)
+    inverse = reconstructor(matrix, rcond)               # the inverse of the measured matrix (Tikhonov)
 
     def measure(command):
-        return _iefc_measurement(bench, state, command, probes_, zone_)
+        return _iefc_measurement(bench, state, command, probes_, zone_,
+                                 noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
     return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'iefc', plot,
-                f"rcond = {rcond}   {len(probes_)} probes of {np.max(np.abs(probes_)):.1f} nm peak")
+                f"rcond = {rcond}   {len(probes_)} probes of {np.max(np.abs(probes_)):.1f} nm peak   "
+                f"noise = {'yes' if noise else 'no'}")
 
 
-# ------------------------------------------------ realistic EFC: pair-wise probing
+# ------------------------------------------- pair-wise probing, then the EFC loop
 def _probe_fields(probes_, zone_, model_bench):
     """ΔE_s over the zone for each probe s, computed on the model: (n_zone, n_probes) complex."""
     return np.stack([(coronagraph.field(dm.opd_map(s, model_bench), model_bench)
@@ -344,23 +360,38 @@ def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config
     return re_im[:, 0] + 1j * re_im[:, 1]
 
 
-def real_efc(bench, state, matrix, modes, zone_, probes_, model_bench=config.Bench(), rcond=config.RCOND,
-             gain=config.GAIN, n_iter=10, noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None,
-             plot=False):
-    """EFC as on the bench: the field estimated by pair-wise probing, the model Jacobian.
+def efc(bench, state, matrix, modes, zone_, probes_=None, model_bench=config.Bench(), rcond=config.RCOND,
+        gain=config.GAIN, n_iter=10, noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None,
+        plot=False):
+    """EFC: at each iteration the field over the zone is measured, and the Jacobian removes it.
 
-    matrix: the Jacobian, to be computed on the model (for instance `efc_jacobian(model_bench, model_state, ...)`).
-    Each iteration costs 2 frames per probe. Compare with `ideal_efc` (the true field) and
-    with `dig_iefc` (no model).
+    probes_ : the probes of the pair-wise probing, (n_probes, n_act) in nm.
+              With probes, the loop works as on the bench: the field is estimated from images
+              (`estimate_field_pwp`, 2 frames per probe and per iteration) and `matrix` is the
+              Jacobian of the model (for instance `efc_jacobian(model_bench, model_state, ...)`).
+              None (no probes): the true field is read from the simulation. No bench measures
+              it: it is the limit of EFC, without estimation error.
+    model_bench: the bench that the pair-wise probing assumes (see `estimate_field_pwp`)
     noise, exposure_us, n_average, rng: the camera, passed as they are to `estimate_field_pwp`.
+              They only act with probes: the true field needs no image.
+    plot    : True saves the summary to results/dig_efc.png (dig_efc_pwp.png with probes),
+              a path saves it there.
+    Compare with `iefc` (no model).
     """
-    inverse = reconstructor(matrix, rcond)
+    inverse = reconstructor(matrix, rcond)               # the inverse of the Jacobian (Tikhonov)
 
     def measure(command):
-        e = estimate_field_pwp(bench, state, command, probes_, zone_, model_bench,
-                               noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
+        # the field over the zone for this command, as [Re E ; Im E]
+        if probes_ is None:
+            e = coronagraph.field(state.phase(bench, command), bench)[zone_]    # the true field (simulation only)
+        else:
+            e = estimate_field_pwp(bench, state, command, probes_, zone_, model_bench,
+                                   noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)    # estimated from images
         return np.concatenate([e.real, e.imag])
-    return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'real_efc', plot,
+
+    if probes_ is None:
+        return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'efc', plot, f"rcond = {rcond}")
+    return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'efc_pwp', plot,
                 f"rcond = {rcond}   pair-wise probing: {len(probes_)} probes   "
                 f"noise = {'yes' if noise else 'no'}")
 

@@ -50,12 +50,12 @@ zone = coronagraph.zone()                          # 3-5 λ/D half annulus, u > 
 modes, frequencies = control.control_modes()       # the 104 Fourier modes of the bench
 
 G = control.efc_jacobian(bench, state, modes, zone)
-state = control.ideal_efc(bench, state, G, modes, zone, n_iter=30, plot=True)   # -> results/dig_efc.png
+state = control.efc(bench, state, G, modes, zone, n_iter=30, plot=True)         # -> results/dig_efc.png
 print(state.history[-1]['contrast'])               # ~1e-7
 
 probes = control.sinc_probes()
 M = control.iefc_matrix(bench, state, modes, zone, probes)
-state = control.dig_iefc(bench, state, M, modes, zone, probes, n_iter=30)
+state = control.iefc(bench, state, M, modes, zone, probes, n_iter=30)
 ```
 
 To change the bench: `ghost_twin.Bench(dm='gauss')` for Gaussian influence functions,
