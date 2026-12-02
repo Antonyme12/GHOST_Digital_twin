@@ -85,6 +85,25 @@ class RealBench:
         self.camera = self.sdk.open_camera(self.serial)
         self.camera.image_poll_timeout_ms = config.CAMERA_TIMEOUT_MS
         self.has_taken_frames = False
+        self.armed = False
+
+    def _arm(self):
+        """Gets the camera ready to take frames, if it is not already, and leaves it ready.
+
+        Arming and releasing the camera at each image took most of the time of an image
+        (about 0.7 s per image on 02/12): it now stays armed from one image to the next.
+        """
+        if not self.armed:
+            self.camera.frames_per_trigger_zero_for_unlimited = 1   # one frame per trigger
+            self.camera.arm(2)                                      # with room for 2 frames
+            self.armed = True
+            self.has_taken_frames = True                            # from now on its window cannot be changed (see set_window)
+
+    def _disarm(self):
+        """Releases the camera, if it is armed: needed before changing its exposure or its window, and before closing it."""
+        if self.armed:
+            self.camera.disarm()
+            self.armed = False
 
     def sensor_size(self):
         """(width, height) of the whole sensor, in px."""
@@ -107,6 +126,7 @@ class RealBench:
             asked = camera_window(center[0], center[1], size)   # a small window around the point
         if asked == self.window:
             return self.window                                  # nothing to change
+        self._disarm()
         if self.has_taken_frames:
             exposure_us = int(self.camera.exposure_time_us)     # remember the exposure
             self.camera.dispose()                               # close the camera...
@@ -125,6 +145,7 @@ class RealBench:
         A dark belongs to one exposure: if the exposure changes, `self.dark` is forgotten.
         """
         before = self.exposure_us
+        self._disarm()                                          # the exposure is changed on a camera at rest
         self.camera.exposure_time_us = int(exposure_us)         # ask
         self.exposure_us = int(self.camera.exposure_time_us)    # read back what the camera really uses
         if self.exposure_us != before:
@@ -140,9 +161,7 @@ class RealBench:
         """
         if n_average is None:
             n_average = self.n_average
-        self.camera.frames_per_trigger_zero_for_unlimited = 1   # one frame per trigger
-        self.camera.arm(2)                                      # get the camera ready, with room for 2 frames
-        self.has_taken_frames = True                            # from now on its window cannot be changed (see set_window)
+        self._arm()                                             # ready to take frames; it stays ready afterwards
         frames = []
         try:
             for i in range(n_average):
@@ -151,8 +170,9 @@ class RealBench:
                 if frame is None:
                     raise RuntimeError('Camera timeout: no frame received.')
                 frames.append(np.array(frame.image_buffer, dtype=float))    # a copy of the frame, in ADU
-        finally:
-            self.camera.disarm()                                # always release the camera, even after an error
+        except Exception:
+            self._disarm()                                      # after an error, release the camera: no old frame is left waiting
+            raise
         mean_frame = np.mean(frames, axis=0)                    # the mean frame
         if plot:
             figures.raw(mean_frame, f'raw image, {self.exposure_us} µs, {n_average} frames')
@@ -291,6 +311,7 @@ class RealBench:
                 self.flat()                                     # never leave a command on the mirror
         finally:
             try:
+                self._disarm()
                 self.camera.dispose()                           # the camera
             finally:
                 self.sdk.dispose()                              # the library, even if the camera refused

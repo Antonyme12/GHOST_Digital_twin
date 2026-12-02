@@ -336,6 +336,26 @@ def iefc_matrix(bench, state, modes, zone_, probes_, step_nm=config.MODE_UNITS *
     return np.stack(columns, axis=1)
 
 
+def matrix_agreement(measured, model):
+    """Does the model describe the bench? Compares a measured iEFC matrix with the model's, mode by mode.
+
+    measured, model: (n_measurements, n_modes), as `iefc_matrix` gives them, for the same modes and probes.
+    For each mode, the two columns are compared:
+        ratio      : measured / model, the size of the response. 1: the model is right
+        correlation: do they have the same shape? 1: the same; 0: nothing in common; -1: opposite
+    Returns (ratio, correlation), two arrays of n_modes values.
+    """
+    n_modes = measured.shape[1]
+    ratio = np.zeros(n_modes)
+    correlation = np.zeros(n_modes)
+    for k in range(n_modes):
+        bench_column = measured[:, k]                            # what the bench answers to mode k
+        model_column = model[:, k]                               # what the model predicts for mode k
+        ratio[k] = np.sum(bench_column * model_column) / np.sum(model_column ** 2)
+        correlation[k] = np.sum(bench_column * model_column) / np.sqrt(np.sum(bench_column ** 2) * np.sum(model_column ** 2))
+    return ratio, correlation
+
+
 def iefc(bench, state, matrix, modes, zone_, probes_, rcond=config.RCOND, gain=config.GAIN, n_iter=10,
          noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None, plot=False):
     """iEFC: the same loop as EFC, measured with probed images instead of a field, and no model.

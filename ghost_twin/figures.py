@@ -9,6 +9,7 @@ rest of the twin does not depend on it.
     figures.image(img, 'the twin')                          # one image in contrast (plot=True in control.image)
     figures.pair(bench_image, twin_image, 'on the flat')    # the bench next to the twin
     figures.raw(frame, 'raw image')                         # a camera frame in ADU (plot=True in raw_image)
+    figures.matrix_agreement(frequencies, ratio, correlation)    # the bench against the model, mode by mode
 """
 import numpy as np
 
@@ -75,6 +76,26 @@ def spots(bench_spots, twin_spots, fx, fy, zone_=None):
             axis.contour(u, v, zone_.astype(float), levels=[0.5], colors='g', linewidths=0.8)
         axis.set(title=f'{name}: the spots of the sine ({fx}, {fy})', xlim=(-10, 10), ylim=(-10, 10),
                  xlabel='u (λ/D)', ylabel='v (λ/D)')
+    plt.show()
+
+
+def matrix_agreement(frequencies, ratio, correlation):
+    """Shows, for each mode, how the bench agrees with the model: one dot per mode, placed at its frequency.
+
+    frequencies: (n_modes, 2), the (fx, fy) of each mode in cycles per pupil (control.control_modes)
+    ratio, correlation: what control.matrix_agreement returns
+    """
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(1, 2, figsize=(10, 4))
+    shown = axes[0].scatter(frequencies[:, 0], frequencies[:, 1], c=ratio, cmap='RdBu_r', vmin=0.0, vmax=2.0, s=60)
+    axes[0].set(title='size of the response: bench / model (1: right)', xlabel='fx (cycles per pupil)', ylabel='fy (cycles per pupil)')
+    figure.colorbar(shown, ax=axes[0])
+    shown = axes[1].scatter(frequencies[:, 0], frequencies[:, 1], c=correlation, cmap='RdBu_r', vmin=-1.0, vmax=1.0, s=60)
+    axes[1].set(title='shape of the response: correlation (1: the same)', xlabel='fx (cycles per pupil)', ylabel='fy (cycles per pupil)')
+    figure.colorbar(shown, ax=axes[1])
+    for axis in axes:
+        axis.set_aspect('equal')
     plt.show()
 
 

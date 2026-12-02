@@ -11,6 +11,8 @@
 # The figures are in ghost_twin/figures.py.
 
 # %% 1. Connect to the science camera (the mirror is not touched)
+import time
+
 import numpy as np
 
 from ghost_twin import config, control, coronagraph, figures, registration
@@ -96,7 +98,9 @@ figures.pair(start, twin_start, 'mirror on its flat', zone)
 # %% 10. iEFC: the matrix is measured, then the loop digs. Bench first, then the same in the twin
 modes, frequencies = control.control_modes()     # the Fourier modes of the dark hole
 probes = control.sinc_probes()                   # two probes of 18.6 nm
+clock = time.time()
 M = control.iefc_matrix(bench, state, modes, zone, probes)       # on the bench: 8 images per mode
+print(f'matrix measured in {time.time() - clock:.0f} s')
 print('saved in', bench.save('iefc_matrix', matrix=M))
 dug = control.iefc(bench, state, M, modes, zone, probes, n_iter=10)
 after = control.image(bench, dug)                # the mirror keeps the command of the dark hole
@@ -110,7 +114,17 @@ print(f'iEFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone
       f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after, zone):.2e}')
 figures.pair(after, twin_after, 'after iEFC', zone)
 
-# %% 11. EFC: pair-wise probing estimates the field, the Jacobian comes from the model. Bench, then twin
+# %% 11. Does the model describe the bench? The matrix measured on the bench against the model's, mode by mode
+# M = np.load(config.SESSIONS_FOLDER / '2026-12-02' / '142315_iefc_matrix.npz')['matrix']    # to reuse a saved matrix
+model_state = control.initial_state(rms_nm=0.0)                  # the model: a flat beam
+M_model = control.iefc_matrix(twin, model_state, modes, zone, probes)       # the same matrix, from the model
+ratio, correlation = control.matrix_agreement(M, M_model)
+print(f'size of the response, bench / model: median {np.median(ratio):.2f}   from {ratio.min():.2f} to {ratio.max():.2f}')
+print(f'shape of the response, correlation : median {np.median(correlation):.2f}   worst {correlation.min():.2f}   '
+      f'modes below 0.5: {(correlation < 0.5).sum()} of {len(correlation)}')
+figures.matrix_agreement(frequencies, ratio, correlation)        # which modes agree, which do not
+
+# %% 12. EFC: pair-wise probing estimates the field, the Jacobian comes from the model. Bench, then twin
 model_state = control.initial_state(rms_nm=0.0)                  # the model: a flat beam
 G_model = control.efc_jacobian(twin, model_state, modes, zone)
 dug_efc = control.efc(bench, state, G_model, modes, zone, probes, n_iter=10)     # the bench starts again from its flat
@@ -124,7 +138,7 @@ print(f'EFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone)
       f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after_efc, zone):.2e}')
 figures.pair(after_efc, twin_after_efc, 'after EFC', zone)
 
-# %% 12. Coherent and incoherent light, pixel by pixel (pair-wise probing). Bench, then twin
+# %% 13. Coherent and incoherent light, pixel by pixel (pair-wise probing). Bench, then twin
 bench_state, twin_state = dug, twin_dug          # the dark holes of iEFC; put (state, state) to look at the flat
 light = control.coherent_light(bench, bench_state)       # on the bench: 7 images (3 probes, both signs, and no probe)
 twin_light = control.coherent_light(twin, twin_state)    # in the twin, which has no incoherent light
