@@ -2,83 +2,117 @@
 """
 The constants of GHOST in its dark-hole configuration, and the defaults of its elements.
 
-Every number that comes from the bench is here, with its source. The other
-modules hard-code none. Sources: ghost_pkg/src/ghost/model.py (the HCIPy
-twin), PO4NCPA3 (the bench code), detector.py.
+Every number that comes from the bench is in config.ini (at the root of the repository),
+with its source; this module reads it once, at import, and gives the values as constants.
+The other modules hold no number of their own.
 """
+import configparser
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]       # the repository root, above ghost_twin/
-DATA = ROOT / 'data'                             # the bench DM: influence functions, coordinates, flat
-RESULTS = ROOT / 'results'                       # the figures (plot=True), kept out of the repository: see .gitignore
+CONFIG_FILE = ROOT / 'config.ini'
+
+
+def read_config(path):
+    """The config file as a ConfigParser; ';' starts a comment."""
+    parser = configparser.ConfigParser(inline_comment_prefixes=(';',), interpolation=None)
+    with open(path, encoding='utf-8') as file:
+        parser.read_file(file)
+    return parser
+
+
+def number(parser, section, key):
+    """A value of the config file: an int if it is written as one, a float otherwise."""
+    text = parser.get(section, key)
+    try:
+        return int(text)
+    except ValueError:
+        return float(text)
+
+
+def numbers(parser, section, key):
+    """A list of values separated by commas, as a tuple; each one is read like `number`."""
+    values = []
+    for text in parser.get(section, key).split(','):
+        try:
+            values.append(int(text))
+        except ValueError:
+            values.append(float(text))
+    return tuple(values)
+
+
+_ini = read_config(CONFIG_FILE)
+
+DATA = ROOT / _ini.get('paths', 'data')          # the bench DM: influence functions, coordinates, flat
+RESULTS = ROOT / _ini.get('paths', 'results')    # the figures (plot=True), kept out of the repository: see .gitignore
 
 # --- the source and the focus of the mask ------------------------------------
-LAMBDA = 770e-9                          # m, the bench sLED 
-F_RATIO = 22.4                           # the focal ratio at the focal-plane mask 
+LAMBDA = number(_ini, 'source', 'wavelength_m')                # m, the bench sLED
+F_RATIO = number(_ini, 'source', 'f_ratio')                    # the focal ratio at the focal-plane mask
 LAMBDA_F_UM = LAMBDA * F_RATIO * 1e6     # 17.25 µm: one λ/D in the mask plane
 
 # --- the classical Lyot coronagraph ------------------------------------------
-FPM_DIAM_LD = 4.0                        # λ/D, the centre mask of the 3x3 wheel (69 µm), identified on 31/07
-LYOT_RATIO = 0.876                       # Lyot stop diameter over the pupil diameter, measured on 30/06 (the disc of
-                                         # lyot='circ'; the real stop has the same area)
-LYOT_FILE = DATA / 'lyot_stop_20260630.npz'   # the real stop: the binary mask seen by the science camera
-                                              # in a pupil plane on 30/06 (hexagonal, same area as the
-                                              # 0.876 D disc, 0.020 D below the pupil centre)
+FPM_DIAM_LD = number(_ini, 'coronagraph', 'fpm_diameter_ld')   # λ/D
+LYOT_RATIO = number(_ini, 'coronagraph', 'lyot_ratio')         # Lyot stop diameter over the pupil diameter
+LYOT_FILE = DATA / _ini.get('coronagraph', 'lyot_file')        # the real stop, seen by the science camera
 
 # --- the grids ----------------------------------------------------------------
-N_PUP = 256                              # px across the pupil diameter (model.N_PUP_PX)
-Q = 4                                    # px per λ/D in the science image (bench: 3.99 at 770 nm)
-HALF_FIELD_LD = 20                       # λ/D, the half-width of the science image (model.NUM_AIRY)
+N_PUP = number(_ini, 'grids', 'n_pupil')                       # px across the pupil diameter
+Q = number(_ini, 'grids', 'q')                                 # px per λ/D in the science image of the twin
+HALF_FIELD_LD = number(_ini, 'grids', 'half_field_ld')         # λ/D, the half-width of the science image
 N_FOCAL = 2 * int(round(HALF_FIELD_LD * Q)) + 1    # 161 px
-MASK_PX = 128                            # px across the focal-plane mask (the fine Babinet grid)
+MASK_PX = number(_ini, 'grids', 'mask_px')                     # px across the focal-plane mask
 
 # --- the DM: BMC 492 (24x24, 492 actuators)  ------------------------------------
-N_ACT = 24                               # actuators per side
-ACT_PUPIL = 18.55                        # actuators across the beam diameter, measured on 17/07 I HAVE TO REMEASURED IT
-GRID_CENTER = 11.5                       # the centre of the 0..23 grid (bench_modes.fourier_mode_492)
-SIGMA_GAUSS = 0.55                       # σ of the Gaussians, in actuator pitches (Jalo's convention)
-ACTUATOR_THRESHOLD = 0.1                 # keep the influence functions peaking above 0.1: 484 actuators
-IF_FILE = DATA / 'ifun_bmc492_92x92.fits'
-COORD_FILE = DATA / 'dm_coord.mat'
-FLAT_FILE = DATA / '25CW019#039_FLAT_MAP_COMMANDS.txt'
+N_ACT = number(_ini, 'dm', 'n_act')                            # actuators per side
+ACT_PUPIL = number(_ini, 'dm', 'act_pupil')                    # actuators across the beam diameter
+GRID_CENTER = number(_ini, 'dm', 'grid_center')                # the centre of the 0..23 grid
+SIGMA_GAUSS = number(_ini, 'dm', 'sigma_gauss')                # σ of the Gaussians, in actuator pitches
+ACTUATOR_THRESHOLD = number(_ini, 'dm', 'actuator_threshold')  # keep the influence functions peaking above it
+IF_FILE = DATA / _ini.get('dm', 'if_file')
+COORD_FILE = DATA / _ini.get('dm', 'coord_file')
+FLAT_FILE = DATA / _ini.get('dm', 'flat_file')
 
 # --- the bench units ------------------------------------------------------------
 #     The bench drives the DM in voltage, from 0 to 1. The twin drives it in nm of OPD.
-NM_PER_UNIT = 1860.0                     # nm of OPD per command unit (export_bench.DM_CMD_TO_UM = 1.86,
-                                         # fitted on 04/08; 1.69 before; degenerate with the normalisation)
-PROBE_UNITS = 0.01                       # the typical amplitude of a probe on the bench
-MODE_UNITS = 0.001                       # the typical amplitude of a calibration mode on the bench
+NM_PER_UNIT = number(_ini, 'bench_units', 'nm_per_unit')       # nm of OPD per command unit
+PROBE_UNITS = number(_ini, 'bench_units', 'probe_units')       # the typical amplitude of a probe on the bench
+MODE_UNITS = number(_ini, 'bench_units', 'mode_units')         # the typical amplitude of a calibration mode
+#     The deflection law of the BMC 492-C S/N: deflection goes as V², the response depends on the flat.
+CURVE_COMMAND = numbers(_ini, 'bench_units', 'curve_command')
+CURVE_REGION_NM = numbers(_ini, 'bench_units', 'curve_region_nm')
+CURVE_ACTUATOR_NM = numbers(_ini, 'bench_units', 'curve_actuator_nm')
 
-#     The deflection law of the BMC 492-C S/N (vendor data sheet, p. 4,
-#     "Command versus Deflection", you can find it on the  PCS- TEAMS ): deflection goes as V², the response depends on the flat.
-CURVE_COMMAND = tuple(k / 10 for k in range(11))
-CURVE_REGION_NM = (0, 27, 103, 231, 404, 602, 815, 1028, 1243, 1464, 1694)
-CURVE_ACTUATOR_NM = (0, 10, 41, 91, 170, 266, 387, 526, 682, 851, 1030)
-
-# --- the static aberration, default values, best thing is to clearly know it  ---------------------
-STATIC_RMS_NM = 40.0
-STATIC_EXPONENT = 2.5                    # PSD in f^-2.5
-STATIC_SEED = 1312
+# --- the static aberration, default values ---------------------------------------
+STATIC_RMS_NM = number(_ini, 'static', 'rms_nm')
+STATIC_EXPONENT = number(_ini, 'static', 'exponent')           # PSD in f^-exponent
+STATIC_SEED = number(_ini, 'static', 'seed')
 
 # --- the dark hole, default values --------------------------------
-R_IN, R_OUT = 3.0, 5.0                   # λ/D
-AXIS_OFFSET = 1.0                        # λ/D: the half annulus stops at u > 1 lambnda/D  WE WANT TO BE SURE TO THE SPECKLE AND ITS CONJUGATED ARE AWAY ENOUGH
-MODE_MARGIN = 1.0                        # c/p on either side of the dark hole for the modes (bench_iefc) (Rin - margin to Rout +margin)
-ROLLOFF_SIGMA = 8.5                      # c/p, the measured roll-off of the influence functions (04/08)
-# What is the roll-off?
-# The DM response decreases with the mode's spatial frequency, because the
-# influence functions are wide and smooth the command:
-#     T(f) = exp(−(f / ROLLOFF_SIGMA)²),   f in cycles per pupil
-# ROLLOFF_SIGMA is the frequency where the amplitude falls to 1/e.
-# It depends on the IF width, like the inter-actuator coupling, but it is not the coupling.
-# Gaussian IF with SIGMA_GAUSS = 0.55 pitch: 7.6 c/p expected (computed, not a vendor value).
-# Measured on GHOST: 8.5 c/p 
+R_IN = number(_ini, 'dark_hole', 'r_in_ld')                    # λ/D
+R_OUT = number(_ini, 'dark_hole', 'r_out_ld')
+AXIS_OFFSET = number(_ini, 'dark_hole', 'axis_offset_ld')      # λ/D: the half annulus stops at u > AXIS_OFFSET
+MODE_MARGIN = number(_ini, 'dark_hole', 'mode_margin_cpp')     # c/p on either side of the dark hole for the modes
+ROLLOFF_SIGMA = number(_ini, 'dark_hole', 'rolloff_sigma_cpp') # c/p, the roll-off of the influence functions
+RCOND = number(_ini, 'dark_hole', 'rcond')                     # Tikhonov, relative to the largest singular value
+GAIN = number(_ini, 'dark_hole', 'gain')                       # the bench loop gain
 
-# I have to RE- MEasured it
+# --- the science camera ------------------------------------------------------------
+BIAS_ADU = number(_ini, 'science_camera', 'bias_adu')
+DARK_ADU_PER_S = number(_ini, 'science_camera', 'dark_adu_per_s')
+MAX_ADU = number(_ini, 'science_camera', 'max_adu')            # 16 bits
+GAIN_E_PER_ADU = number(_ini, 'science_camera', 'gain_e_per_adu')
+READ_ADU = number(_ini, 'science_camera', 'read_adu')          # a single frame
+PEAK_ADU_PER_US = number(_ini, 'science_camera', 'peak_adu_per_us')
+T_CORO_US = number(_ini, 'science_camera', 't_coro_us')        # a coronagraphic exposure
 
-RCOND = 1e-2                             # Tikhonov, relative to the largest singular value
-GAIN = 0.5                               # the bench loop gain (bench_iefc.iefc_step)
+# --- the real bench -------------------------------------------------------------------
+BENCH_Q = number(_ini, 'bench', 'q_px_per_ld')                 # px per λ/D on the science camera
+CAMERA_SIZE = number(_ini, 'bench', 'camera_size_px')          # px, the window read around the star
+CAMERA_TIMEOUT_MS = number(_ini, 'bench', 'camera_timeout_ms') # ms, the longest wait for one frame
+MAX_OFFSET_UNITS = number(_ini, 'bench', 'max_offset_units')   # mirror units, the largest move around the flat
+DM_SETTLE_S = number(_ini, 'bench', 'dm_settle_s')             # s, the wait after a command
 
 
 @dataclass(frozen=True)

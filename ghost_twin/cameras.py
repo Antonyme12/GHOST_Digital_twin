@@ -16,14 +16,17 @@ morning of 23/07, 11243 on 24/07.
 """
 import numpy as np
 
-BIAS_ADU = 100.9
-DARK_ADU_PER_S = 10.0
-MAX_ADU = 65535.0               # 16 bits
-GAIN_E_PER_ADU = 1.0            # to be measured
-READ_ADU = 0.9                  # a single frame
+from . import config
 
-PEAK_ADU_PER_US = 11243.0       # the session of 24/07
-T_CORO_US = 50_000.0            # a 50 ms coronagraphic exposure, as in the archives
+# the numbers of the camera are in config.ini, section [science_camera]
+BIAS_ADU = config.BIAS_ADU
+DARK_ADU_PER_S = config.DARK_ADU_PER_S
+MAX_ADU = config.MAX_ADU                    # 16 bits
+GAIN_E_PER_ADU = config.GAIN_E_PER_ADU      # to be measured
+READ_ADU = config.READ_ADU                  # a single frame
+
+PEAK_ADU_PER_US = config.PEAK_ADU_PER_US    # the session of 24/07
+T_CORO_US = config.T_CORO_US                # a 50 ms coronagraphic exposure, as in the archives
 
 
 def exposure(contrast_image, t_us=T_CORO_US, peak_per_us=PEAK_ADU_PER_US, n_average=1, rng=None, noise=True):

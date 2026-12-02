@@ -15,6 +15,7 @@ imported when they are used, never before: the rest of the twin runs on any comp
     bench.connect_dm()                       # opens the mirror; nothing is sent
     bench.send_command(command_nm)           # the mirror holds flat + command
     bench.flat()                             # back to the flat
+    reg = bench.register()                   # three sines: the star and the orientation of the image
     bench.close()                            # always, at the end
 
 Only one program can hold the camera: close the old GUI before, and call
@@ -24,19 +25,9 @@ import time
 
 import numpy as np
 
-from . import config, dm
+from . import config, control, dm, registration
 
-# --- the science camera ----------------------------------------------------------
-CAMERA_SIZE = 128                        # px, the side of the window read around the star (bench code: rawimsize)
-CAMERA_TIMEOUT_MS = 2000                 # ms, the longest wait for one frame
-CAMERA_MAX_ADU = 65535                   # 16 bits: a pixel at this value is saturated
-
-# --- the deformable mirror -------------------------------------------------------
-MAX_OFFSET_UNITS = 0.05                  # mirror units: the largest move allowed around the flat (93 nm of OPD)
-DM_SETTLE_S = 0.002                      # s, the wait after a command: the mirror follows in about 1 ms (audit of 03/08)
-
-
-def camera_window(center_x, center_y, size=CAMERA_SIZE):
+def camera_window(center_x, center_y, size=config.CAMERA_SIZE):
     """A window of `size` px around a point of the sensor: (left, top, right, bottom), both ends included.
 
     The corner is rounded to a multiple of 4 px, as the bench code does (connect_TLcam):
@@ -64,23 +55,23 @@ class RealBench:
                 raise RuntimeError('No camera detected: is another program (the old GUI) still connected?')
             # 3. open the science camera and read the whole sensor
             self.camera = self.sdk.open_camera(cameras[camera_index])
-            self.camera.image_poll_timeout_ms = CAMERA_TIMEOUT_MS
+            self.camera.image_poll_timeout_ms = config.CAMERA_TIMEOUT_MS
             self.set_window()
         except Exception:
             self.sdk.dispose()                                  # a failed connection must not keep the library busy
             raise
         # 4. the exposure the camera has now, in µs
         self.exposure_us = int(self.camera.exposure_time_us)
-        # 5. the mirror is not connected yet: see connect_dm
+        # 5. the mirror is not connected yet (see connect_dm), the registration is not measured yet (see register)
         self.dm_send = None
-        self.dm_read = None
+        self.registration = None
 
     # ------------------------------------------------------------------ the camera
     def sensor_size(self):
         """(width, height) of the whole sensor, in px."""
         return int(self.camera.sensor_width_pixels), int(self.camera.sensor_height_pixels)
 
-    def set_window(self, center=None, size=CAMERA_SIZE):
+    def set_window(self, center=None, size=config.CAMERA_SIZE):
         """Chooses the part of the sensor that the camera reads.
 
         center: None reads the whole sensor; (x, y) in sensor px reads `size` x `size` px around it.
@@ -116,7 +107,7 @@ class RealBench:
         try:
             for i in range(n_average):
                 self.camera.issue_software_trigger()            # take one frame
-                frame = self.camera.get_pending_frame_or_null() # wait for it, CAMERA_TIMEOUT_MS at most
+                frame = self.camera.get_pending_frame_or_null() # wait for it, config.CAMERA_TIMEOUT_MS at most
                 if frame is None:
                     raise RuntimeError('Camera timeout: no frame received.')
                 frames.append(np.array(frame.image_buffer, dtype=float))    # a copy of the frame, in ADU
@@ -132,21 +123,14 @@ class RealBench:
         except ImportError as error:
             raise ImportError('CacaoInterfaceWrap is not installed: the mirror is only reachable from the bench PC.') from error
         self.dm_send = ciw.CacaoInterfaceFloat('disturbance_shm')       # where a command is written (float32)
-        self.dm_read = ciw.CacaoInterfaceDouble('clipped_command_2')    # what the mirror was given (float64)
         self.flat_units = dm.bench_flat()                               # the flat: 492 values between 0 and 1
-
-    def dm_state(self):
-        """What the shared memory of the mirror holds now: 492 values. Reading does not move the mirror."""
-        if self.dm_read is None:
-            raise RuntimeError('The mirror is not connected: call connect_dm() first.')
-        return np.array(self.dm_read.image, dtype=float).ravel()[:len(self.flat_units)]
 
     def send_command(self, command_nm):
         """Sends a command to the mirror: the flat plus `command_nm`.
 
         command_nm: n_act values (484), nm of OPD, in the twin order; zeros give the flat.
         The command is refused, and nothing is sent, if it moves an actuator by more than
-        MAX_OFFSET_UNITS around the flat or if it leaves the 0..1 range of the mirror.
+        config.MAX_OFFSET_UNITS around the flat or if it leaves the 0..1 range of the mirror.
         """
         if self.dm_send is None:
             raise RuntimeError('The mirror is not connected: call connect_dm() first.')
@@ -159,20 +143,57 @@ class RealBench:
         # 2. from nm to mirror units, and the limit around the flat
         offset = dm.to_bench(command_nm)                        # 492 values, 0 where the twin has no actuator
         largest = np.max(np.abs(offset))
-        if largest > MAX_OFFSET_UNITS:
+        if largest > config.MAX_OFFSET_UNITS:
             raise ValueError(f'The command moves an actuator by {largest * config.NM_PER_UNIT:.0f} nm; '
-                             f'the limit is {MAX_OFFSET_UNITS * config.NM_PER_UNIT:.0f} nm: nothing was sent.')
+                             f'the limit is {config.MAX_OFFSET_UNITS * config.NM_PER_UNIT:.0f} nm: nothing was sent.')
         # 3. the mirror receives flat + offset, which must stay between 0 and 1
         total = self.flat_units + offset
         if total.min() < 0.0 or total.max() > 1.0:
             raise ValueError('flat + command leaves the 0..1 range of the mirror: nothing was sent.')
         # 4. send, then wait for the mirror
         self.dm_send.send(total)
-        time.sleep(DM_SETTLE_S)
+        time.sleep(config.DM_SETTLE_S)
 
     def flat(self):
         """Puts the mirror back to its flat."""
         self.send_command(np.zeros(dm.n_actuators()))
+
+    # ------------------------------------------------------------ the registration
+    def register(self, frequency=6, diagonal=4, amplitude_nm=config.PROBE_UNITS * config.NM_PER_UNIT,
+                 n_average=5, size=config.CAMERA_SIZE, scale=config.BENCH_Q):
+        """Measures where the star falls on the sensor and how the image is turned, with three sines.
+
+        The camera reads its whole sensor, the mirror takes three sines in turn, (frequency, 0),
+        (0, frequency) and (diagonal, diagonal) cycles across the pupil, and each one makes two
+        spots (see registration.py). Each sine is sent with both signs. Then the camera only reads
+        `size` px around the star.
+        The focal-plane mask can stay in place. The spots must not saturate: choose the exposure before.
+        scale: px per λ/D on the camera. It is fixed; the sines only check it (`measured_scale`).
+        Returns the Registration, also kept in `self.registration`.
+        """
+        self.set_window()                                       # 1. the whole sensor: the star can be anywhere
+        self.flat()
+        on_flat = self.raw_image(n_average)                     # 2. the image on the flat
+        pairs = []
+        try:
+            for fx, fy in ((frequency, 0), (0, frequency), (diagonal, diagonal)):
+                sine = control.fourier_mode(fx, fy, amplitude_nm)
+                self.send_command(sine)                         # 3. the sine on the mirror, then its opposite
+                plus = self.raw_image(n_average)
+                self.send_command(-sine)
+                minus = self.raw_image(n_average)
+                # 4. the mean of the two signs: the interference between the spots and the speckles
+                #    changes sign with the sine and cancels; the spots alone are left
+                spots, peaks = registration.two_spots((plus + minus) / 2 - on_flat)
+                pairs.append(spots)
+                if max(plus.max(), minus.max()) >= config.MAX_ADU:
+                    print(f'WARNING: the image saturates with the sine ({fx}, {fy}): lower the exposure.')
+        finally:
+            self.flat()                                         # the mirror goes back to its flat, even after an error
+        # 5. the star and the orientation, with the fixed scale of the bench
+        self.registration = registration.from_sines(pairs[0], pairs[1], pairs[2], frequency, diagonal, scale)
+        self.set_window(self.registration.center, size)         # 6. a small window around the star
+        return self.registration
 
     # -------------------------------------------------------------------- the end
     def close(self):
