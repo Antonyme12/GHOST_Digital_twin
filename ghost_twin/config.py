@@ -109,6 +109,8 @@ T_CORO_US = number(_ini, 'science_camera', 't_coro_us')        # a coronagraphic
 
 # --- the real bench -------------------------------------------------------------------
 BENCH_Q = number(_ini, 'bench', 'q_px_per_ld')                 # px per λ/D on the science camera
+STAR_X = number(_ini, 'bench', 'star_x_px')                    # px on the sensor, where the star falls
+STAR_Y = number(_ini, 'bench', 'star_y_px')
 CAMERA_SIZE = number(_ini, 'bench', 'camera_size_px')          # px, the window read around the star
 CAMERA_TIMEOUT_MS = number(_ini, 'bench', 'camera_timeout_ms') # ms, the longest wait for one frame
 MAX_OFFSET_UNITS = number(_ini, 'bench', 'max_offset_units')   # mirror units, the largest move around the flat

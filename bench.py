@@ -3,6 +3,7 @@
 # Open this file in VS Code on the bench PC and run the cells one by one ("Run Cell").
 # Close the old GUI first: only one program can hold the camera.
 # If a cell fails after the connection, run the last cell before trying again.
+# If cell 5 says that the star is not in the camera window, run find_star.py.
 
 # %% 1. Connect to the science camera (the mirror is not touched)
 import matplotlib.pyplot as plt
@@ -13,10 +14,10 @@ from ghost_twin.real_bench import RealBench
 
 probe_nm = config.PROBE_UNITS * config.NM_PER_UNIT       # 18.6 nm: the usual amplitude of a probe (config.ini)
 
-bench = RealBench()                              # opens the camera on its whole sensor
+bench = RealBench()                              # opens the camera on a 128 px window around the star (config.ini)
 print('camera window (left, top, right, bottom):', bench.window)
 
-# %% 2. One raw image of the whole sensor
+# %% 2. One raw image
 exposure_us = bench.set_exposure(2000)           # in µs; the camera answers what it accepted
 img = bench.raw_image(n_average=5)               # ADU, the mean of 5 frames
 print(f'exposure {exposure_us} µs   shape {img.shape}   min {img.min():.0f} ADU   max {img.max():.0f} ADU   '
@@ -50,14 +51,12 @@ axes[0].imshow(with_sine - before, origin='lower', vmin=-bound, vmax=bound, cmap
 axes[0].set_title('with the sine, minus the flat')
 axes[1].imshow(after - before, origin='lower', vmin=-bound, vmax=bound, cmap='RdBu_r')
 axes[1].set_title('back on the flat, minus the flat')
-for ax in axes:
-    ax.set(xlim=(x - 80, x + 80), ylim=(y - 80, y + 80))    # zoom around the spots
 plt.show()
 
 # %% 5. Registration: three sines give the star and the orientation of the image
 exposure_us = bench.set_exposure(300)            # the spots of the sines must not saturate: lower it if they do
-reg = bench.register()                           # whole sensor, three sines, then a 128 px window around the star
-print(f'star at ({reg.center[0]:.1f}, {reg.center[1]:.1f}) px of the sensor')
+reg = bench.register()                           # three sines, in the window of the camera
+print(f'star at ({reg.center[0]:.1f}, {reg.center[1]:.1f}) px of the sensor   (config.ini: {config.STAR_X}, {config.STAR_Y})')
 print(f'angle {reg.angle_deg:+.1f}°   mirrored: {reg.mirrored}')
 print(f'scale used: {reg.scale} px per λ/D (fixed)   measured by the sines: {reg.measured_scale:.3f} px per cycle')
 print('camera window (left, top, right, bottom):', bench.window)

@@ -9,7 +9,7 @@ It needs two libraries that are installed on the bench PC only: `thorlabs_tsi_sd
 (the science camera) and `CacaoInterfaceWrap` (the deformable mirror). They are
 imported when they are used, never before: the rest of the twin runs on any computer.
 
-    bench = RealBench()                      # opens the science camera, whole sensor
+    bench = RealBench()                      # opens the science camera, on a window around the star
     exposure_us = bench.set_exposure(2000)   # in µs; returns what the camera accepted
     img = bench.raw_image(n_average=5)       # ADU
     bench.connect_dm()                       # opens the mirror; nothing is sent
@@ -53,10 +53,11 @@ class RealBench:
             cameras = self.sdk.discover_available_cameras()     # the serial numbers of the cameras found
             if not cameras:
                 raise RuntimeError('No camera detected: is another program (the old GUI) still connected?')
-            # 3. open the science camera and read the whole sensor
-            self.camera = self.sdk.open_camera(cameras[camera_index])
-            self.camera.image_poll_timeout_ms = config.CAMERA_TIMEOUT_MS
-            self.set_window()
+            # 3. open the science camera, on a small window around the star (config.ini)
+            self.serial = cameras[camera_index]
+            self.window = None
+            self._open_camera()
+            self.set_window((config.STAR_X, config.STAR_Y))
         except Exception:
             self.sdk.dispose()                                  # a failed connection must not keep the library busy
             raise
@@ -67,6 +68,12 @@ class RealBench:
         self.registration = None
 
     # ------------------------------------------------------------------ the camera
+    def _open_camera(self):
+        """Opens the camera. A camera that was just opened has taken no frame yet."""
+        self.camera = self.sdk.open_camera(self.serial)
+        self.camera.image_poll_timeout_ms = config.CAMERA_TIMEOUT_MS
+        self.has_taken_frames = False
+
     def sensor_size(self):
         """(width, height) of the whole sensor, in px."""
         return int(self.camera.sensor_width_pixels), int(self.camera.sensor_height_pixels)
@@ -76,12 +83,23 @@ class RealBench:
 
         center: None reads the whole sensor; (x, y) in sensor px reads `size` x `size` px around it.
         Returns the window the camera accepted: (left, top, right, bottom), both ends included.
+
+        The window is only changed on a camera that has taken no frame yet. On 02/12, the first
+        image after a change of window on a camera in use killed Python: so a camera that has
+        already taken frames is closed and opened again first, and keeps its exposure.
         """
         if center is None:
             width, height = self.sensor_size()
             asked = (0, 0, width - 1, height - 1)               # the whole sensor
         else:
             asked = camera_window(center[0], center[1], size)   # a small window around the point
+        if asked == self.window:
+            return self.window                                  # nothing to change
+        if self.has_taken_frames:
+            exposure_us = int(self.camera.exposure_time_us)     # remember the exposure
+            self.camera.dispose()                               # close the camera...
+            self._open_camera()                                 # ...and open it again
+            self.camera.exposure_time_us = exposure_us
         self.camera.roi = asked                                 # ask
         self.window = tuple(self.camera.roi)                    # read back what the camera accepted
         return self.window
@@ -103,6 +121,7 @@ class RealBench:
         """
         self.camera.frames_per_trigger_zero_for_unlimited = 1   # one frame per trigger
         self.camera.arm(2)                                      # get the camera ready, with room for 2 frames
+        self.has_taken_frames = True                            # from now on its window cannot be changed (see set_window)
         frames = []
         try:
             for i in range(n_average):
@@ -160,39 +179,42 @@ class RealBench:
 
     # ------------------------------------------------------------ the registration
     def register(self, frequency=6, diagonal=4, amplitude_nm=config.PROBE_UNITS * config.NM_PER_UNIT,
-                 n_average=5, size=config.CAMERA_SIZE, scale=config.BENCH_Q):
+                 n_average=5, scale=config.BENCH_Q):
         """Measures where the star falls on the sensor and how the image is turned, with three sines.
 
-        The camera reads its whole sensor, the mirror takes three sines in turn, (frequency, 0),
-        (0, frequency) and (diagonal, diagonal) cycles across the pupil, and each one makes two
-        spots (see registration.py). Each sine is sent with both signs. Then the camera only reads
-        `size` px around the star.
+        The mirror takes three sines in turn, (frequency, 0), (0, frequency) and (diagonal, diagonal)
+        cycles across the pupil, and each one makes two spots (see registration.py). Each sine is
+        sent with both signs. The camera keeps its window: the star and the spots must be inside.
         The focal-plane mask can stay in place. The spots must not saturate: choose the exposure before.
         scale: px per λ/D on the camera. It is fixed; the sines only check it (`measured_scale`).
         Returns the Registration, also kept in `self.registration`.
         """
-        self.set_window()                                       # 1. the whole sensor: the star can be anywhere
+        corner = np.array([self.window[0], self.window[1]])     # the corner of the window on the sensor, in px
         self.flat()
-        on_flat = self.raw_image(n_average)                     # 2. the image on the flat
+        on_flat = self.raw_image(n_average)                     # 1. the image on the flat
         pairs = []
         try:
             for fx, fy in ((frequency, 0), (0, frequency), (diagonal, diagonal)):
                 sine = control.fourier_mode(fx, fy, amplitude_nm)
-                self.send_command(sine)                         # 3. the sine on the mirror, then its opposite
+                self.send_command(sine)                         # 2. the sine on the mirror, then its opposite
                 plus = self.raw_image(n_average)
                 self.send_command(-sine)
                 minus = self.raw_image(n_average)
-                # 4. the mean of the two signs: the interference between the spots and the speckles
+                # 3. the mean of the two signs: the interference between the spots and the speckles
                 #    changes sign with the sine and cancels; the spots alone are left
                 spots, peaks = registration.two_spots((plus + minus) / 2 - on_flat)
-                pairs.append(spots)
-                if max(plus.max(), minus.max()) >= config.MAX_ADU:
-                    print(f'WARNING: the image saturates with the sine ({fx}, {fy}): lower the exposure.')
+                # the spots themselves must not saturate (the centre of the image may: it is not used)
+                for position in spots:
+                    x, y = int(round(position[0])), int(round(position[1]))
+                    around_plus = plus[max(y - 3, 0):y + 4, max(x - 3, 0):x + 4]       # the raw frames around the spot
+                    around_minus = minus[max(y - 3, 0):y + 4, max(x - 3, 0):x + 4]
+                    if max(around_plus.max(), around_minus.max()) >= 0.98 * config.MAX_ADU:
+                        print(f'WARNING: a spot of the sine ({fx}, {fy}) saturates: lower the exposure.')
+                pairs.append([spots[0] + corner, spots[1] + corner])               # 4. in px of the whole sensor
         finally:
             self.flat()                                         # the mirror goes back to its flat, even after an error
         # 5. the star and the orientation, with the fixed scale of the bench
         self.registration = registration.from_sines(pairs[0], pairs[1], pairs[2], frequency, diagonal, scale)
-        self.set_window(self.registration.center, size)         # 6. a small window around the star
         return self.registration
 
     # -------------------------------------------------------------------- the end
