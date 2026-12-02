@@ -45,7 +45,7 @@ import ghost_twin
 from ghost_twin import control, coronagraph
 
 bench = ghost_twin.Bench()                         # measured DM and Lyot stop, everything in place
-state = control.initial_state()                    # 40 nm rms of static aberration, DM flat
+state = control.initial_state()                    # 20 nm rms of static aberration, DM flat
 zone = coronagraph.zone()                          # 3-5 λ/D half annulus, u > 1: 337 px
 modes, frequencies = control.control_modes()       # the 104 Fourier modes of the bench
 

@@ -5,7 +5,7 @@ The control: the bench state, EFC, iEFC and pair-wise probing.
 Each step takes (bench, state) and returns a new state: the order is chosen in
 the script, as in Morisot.
 
-    state = initial_state()                           # 40 nm of static aberration, DM flat
+    state = initial_state()                           # the static aberration of config.ini, DM flat
     modes, frequencies = control_modes()              # the bench Fourier modes
     zone = coronagraph.zone()                         # the 3-5 λ/D half annulus
     G = efc_jacobian(bench, state, modes, zone)
@@ -40,7 +40,7 @@ class State:
 
 
 def initial_state(rms_nm=config.STATIC_RMS_NM, exponent=config.STATIC_EXPONENT, seed=config.STATIC_SEED):
-    """The DM flat in front of the static aberration of sim_config.py: 40 nm, PSD in f^−2.5.
+    """The DM flat in front of the static aberration of config.ini: rms_nm, PSD in f^−exponent.
 
     Same recipe as ghost_pkg (piston and tip/tilt removed), not the same draw:
     HCIPy and numpy do not share the same random generator.
@@ -497,7 +497,7 @@ def coherent_light(bench, state, exposure_us=cameras.T_CORO_US, roi=(-10.0, 10.0
 
     The simulation has no incoherent light: here `incoherent` is the error of the estimate.
     Measured without noise over ±10 λ/D: exact when there is no static aberration; with the
-    40 nm of `initial_state`, which the model does not know, |E|² is off by about 25 % per
+    40 nm of static aberration, which the model does not know, |E|² is off by about 25 % per
     pixel (median) and the mean coherent light is 6 % too low.
     Returns a CoherentLight.
     """

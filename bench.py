@@ -7,7 +7,7 @@
 # If a loop stops, bench.flat() puts the mirror back on its flat.
 #
 # Every image of the bench is shown next to the one the twin gives for the same operation.
-# The twin has its own aberration (40 nm rms, config.ini): same layout, not the same speckles.
+# The twin has its own aberration (20 nm rms, config.ini): same layout, not the same speckles.
 # The figures are in ghost_twin/figures.py.
 
 # %% 1. Connect to the science camera (the mirror is not touched)
@@ -24,7 +24,8 @@ print('camera window (left, top, right, bottom):', bench.window)
 
 probe_nm = config.PROBE_UNITS * config.NM_PER_UNIT       # 18.6 nm: the usual amplitude of a probe (config.ini)
 state = control.initial_state()                  # the mirror on its flat (on the bench only the command is used)
-zone = coronagraph.zone()                        # the dark hole: half annulus, 3-5 λ/D
+r_in, r_out = 6, 8                               # the dark hole: a half annulus between these two radii, in λ/D
+zone = coronagraph.zone(r_in=r_in, r_out=r_out)
 
 # %% 2. One raw image
 bench.set_exposure(2000)                         # in µs; the camera keeps the nearest value it can do
@@ -96,26 +97,28 @@ print(f'pixels without value in the dark hole of the bench (saturated): {np.isna
 figures.pair(start, twin_start, 'mirror on its flat', zone)
 
 # %% 10. iEFC: the matrix is measured, then the loop digs. Bench first, then the same in the twin
-modes, frequencies = control.control_modes()     # the Fourier modes of the dark hole
-probes = control.sinc_probes()                   # two probes of 18.6 nm
+gain = 0.5                                       # the gain of the iEFC loop
+modes, frequencies = control.control_modes(r_in=r_in, r_out=r_out)    # the Fourier modes of this dark hole
+probes = control.sinc_probes(r_out=r_out)        # two probes of 18.6 nm that light this dark hole
 clock = time.time()
 M = control.iefc_matrix(bench, state, modes, zone, probes)       # on the bench: 8 images per mode
 print(f'matrix measured in {time.time() - clock:.0f} s')
 print('saved in', bench.save('iefc_matrix', matrix=M))
-dug = control.iefc(bench, state, M, modes, zone, probes, n_iter=10)
+dug = control.iefc(bench, state, M, modes, zone, probes, n_iter=10, gain=gain)
 after = control.image(bench, dug)                # the mirror keeps the command of the dark hole
 print('saved in', bench.save('iefc', command=dug.command, start=start, after=after,
                              contrast=[line['contrast'] for line in dug.history]))
 
 twin_M = control.iefc_matrix(twin, state, modes, zone, probes)   # in the twin: the same calls
-twin_dug = control.iefc(twin, state, twin_M, modes, zone, probes, n_iter=10)
+twin_dug = control.iefc(twin, state, twin_M, modes, zone, probes, n_iter=10, gain=gain)
 twin_after = control.image(twin, twin_dug)
 print(f'iEFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after, zone):.2e}   '
       f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after, zone):.2e}')
 figures.pair(after, twin_after, 'after iEFC', zone)
 
 # %% 11. Does the model describe the bench? The matrix measured on the bench against the model's, mode by mode
-# M = np.load(config.SESSIONS_FOLDER / '2026-12-02' / '142315_iefc_matrix.npz')['matrix']    # to reuse a saved matrix
+# To reuse a matrix saved earlier, measured for the same dark hole (the file name is printed by cell 10):
+# M = np.load(config.SESSIONS_FOLDER / '2026-12-02' / 'HHMMSS_iefc_matrix.npz')['matrix']
 model_state = control.initial_state(rms_nm=0.0)                  # the model: a flat beam
 M_model = control.iefc_matrix(twin, model_state, modes, zone, probes)       # the same matrix, from the model
 ratio, correlation = control.matrix_agreement(M, M_model)
@@ -125,14 +128,15 @@ print(f'shape of the response, correlation : median {np.median(correlation):.2f}
 figures.matrix_agreement(frequencies, ratio, correlation)        # which modes agree, which do not
 
 # %% 12. EFC: pair-wise probing estimates the field, the Jacobian comes from the model. Bench, then twin
+gain = 0.5                                                       # the gain of the EFC loop
 model_state = control.initial_state(rms_nm=0.0)                  # the model: a flat beam
 G_model = control.efc_jacobian(twin, model_state, modes, zone)
-dug_efc = control.efc(bench, state, G_model, modes, zone, probes, n_iter=10)     # the bench starts again from its flat
+dug_efc = control.efc(bench, state, G_model, modes, zone, probes, n_iter=10, gain=gain)    # the bench starts again from its flat
 after_efc = control.image(bench, dug_efc)
 print('saved in', bench.save('efc', command=dug_efc.command, start=start, after=after_efc,
                              contrast=[line['contrast'] for line in dug_efc.history]))
 
-twin_dug_efc = control.efc(twin, state, G_model, modes, zone, probes, n_iter=10)  # in the twin: the same call
+twin_dug_efc = control.efc(twin, state, G_model, modes, zone, probes, n_iter=10, gain=gain)    # in the twin: the same call
 twin_after_efc = control.image(twin, twin_dug_efc)
 print(f'EFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after_efc, zone):.2e}   '
       f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after_efc, zone):.2e}')
