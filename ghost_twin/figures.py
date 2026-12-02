@@ -8,6 +8,7 @@ rest of the twin does not depend on it.
 
     figures.image(img, 'the twin')                          # one image in contrast (plot=True in control.image)
     figures.pair(bench_image, twin_image, 'on the flat')    # the bench next to the twin
+    figures.trio(bench_image, twin_camera, twin_image, 'on the flat')    # bench, twin with the camera, twin without noise
     figures.raw(frame, 'raw image')                         # a camera frame in ADU (plot=True in raw_image)
     figures.matrix_agreement(frequencies, ratio, correlation)    # the bench against the model, mode by mode
 """
@@ -45,6 +46,19 @@ def pair(bench_image, twin_image, title='', zone_=None):
     _contrast_panel(axes[0], bench_image, 'bench: ' + title, zone_)
     rendered = _contrast_panel(axes[1], twin_image, 'twin: ' + title, zone_)
     figure.colorbar(rendered, ax=axes, label='log10 contrast')
+    plt.show()
+
+
+def trio(bench_image, twin_camera_image, twin_image, title='', zone_=None):
+    """Shows the same image three times, in contrast: on the bench, in the twin through the camera, in the twin without noise."""
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(1, 3, figsize=(15, 4.3))
+    _contrast_panel(axes[0], bench_image, 'bench', zone_)
+    _contrast_panel(axes[1], twin_camera_image, 'twin through the camera', zone_)
+    rendered = _contrast_panel(axes[2], twin_image, 'twin without noise', zone_)
+    figure.colorbar(rendered, ax=axes, label='log10 contrast')
+    figure.suptitle(title)
     plt.show()
 
 

@@ -22,7 +22,7 @@ imported when they are used, never before: the rest of the twin runs on any comp
 For an image in contrast, the bench must be given two things, taken with `raw_image`:
 
     bench.dark = dark                        # an image with the source off, same exposure, same frames
-    bench.peak_per_us = peak                 # the peak of the PSF without the focal-plane mask, in ADU per µs
+    bench.set_peak(psf, dark_psf)            # the peak of the PSF without the focal-plane mask: checked, kept, saved
     img = bench.image(command_nm)            # contrast, on the grid of the twin: what control.image asks for
 
 Only one program can hold the camera: close the old GUI before, and call
@@ -204,6 +204,22 @@ class RealBench:
         contrast[raw >= 0.98 * config.MAX_ADU] = np.nan         # a saturated pixel has no value
         # 4. on the grid of the twin
         return registration.to_twin_grid(contrast, self.registration, self.window)
+
+    def set_peak(self, psf, dark_psf):
+        """Gives the bench the peak of the PSF without the focal-plane mask, and saves it.
+
+        psf, dark_psf: two images taken with raw_image at the current exposure, source on then off.
+        The peak, in ADU per µs, is kept in `self.peak_per_us` and written in config_local.ini
+        (section [science_camera]): the camera of the twin uses it at the next start of Python.
+        A saturated PSF is refused: nothing is kept and nothing is saved.
+        Returns the peak.
+        """
+        if psf.max() >= 0.98 * config.MAX_ADU:
+            raise ValueError('The PSF saturates: shorten the exposure or lower the source. Nothing was saved.')
+        self.peak_per_us = float((psf - dark_psf).max() / self.exposure_us)
+        config.save_local('science_camera', 'peak_adu_per_us', round(self.peak_per_us, 1))
+        config.save_local('science_camera', 'peak_measured_on', datetime.now().strftime('%Y-%m-%d %H:%M'))
+        return self.peak_per_us
 
     def save(self, name, **arrays):
         """Saves arrays in the folder of the day, outside the repository. Returns the path of the file.

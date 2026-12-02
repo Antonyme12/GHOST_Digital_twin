@@ -13,3 +13,6 @@ results/
 # Personal editor and Mac settings
 .vscode/
 .DS_Store
+
+# What this computer measured (written by the code, for instance the peak of the PSF)
+config_local.ini

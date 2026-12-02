@@ -5,6 +5,10 @@ The constants of GHOST in its dark-hole configuration, and the defaults of its e
 Every number that comes from the bench is in config.ini (at the root of the repository),
 with its source; this module reads it once, at import, and gives the values as constants.
 The other modules hold no number of their own.
+
+A second file, config_local.ini, can sit next to config.ini: it holds what THIS computer
+measured (for instance the peak of the PSF, written by the bench), and its values replace
+those of config.ini. It is not sent to GitHub.
 """
 import configparser
 from dataclasses import dataclass
@@ -12,14 +16,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]       # the repository root, above ghost_twin/
 CONFIG_FILE = ROOT / 'config.ini'
+LOCAL_FILE = ROOT / 'config_local.ini'           # what this computer measured; not sent to GitHub (.gitignore)
 
 
-def read_config(path):
-    """The config file as a ConfigParser; ';' starts a comment."""
+def read_config(path, local_path=None):
+    """The config file as a ConfigParser; ';' starts a comment. The values of `local_path`, if it exists, replace them."""
     parser = configparser.ConfigParser(inline_comment_prefixes=(';',), interpolation=None)
     with open(path, encoding='utf-8') as file:
         parser.read_file(file)
+    if local_path is not None and Path(local_path).exists():
+        with open(local_path, encoding='utf-8') as file:
+            parser.read_file(file)                       # the same keys, measured here: they win
     return parser
+
+
+def save_local(section, key, value):
+    """Writes one measured value in config_local.ini. It replaces the value of config.ini at the next start of Python."""
+    parser = configparser.ConfigParser(inline_comment_prefixes=(';',), interpolation=None)
+    if LOCAL_FILE.exists():
+        with open(LOCAL_FILE, encoding='utf-8') as file:
+            parser.read_file(file)                       # keep what was measured before
+    if not parser.has_section(section):
+        parser.add_section(section)
+    parser.set(section, key, str(value))
+    with open(LOCAL_FILE, 'w', encoding='utf-8') as file:
+        file.write('; config_local.ini: values measured on this computer. They replace those of config.ini.\n')
+        file.write('; This file is written by the code (for instance bench.set_peak) and is not sent to GitHub.\n\n')
+        parser.write(file)
 
 
 def number(parser, section, key):
@@ -42,7 +65,7 @@ def numbers(parser, section, key):
     return tuple(values)
 
 
-_ini = read_config(CONFIG_FILE)
+_ini = read_config(CONFIG_FILE, LOCAL_FILE)
 
 DATA = ROOT / _ini.get('paths', 'data')          # the bench DM: influence functions, coordinates, flat
 RESULTS = ROOT / _ini.get('paths', 'results')    # the figures (plot=True), kept out of the repository: see .gitignore

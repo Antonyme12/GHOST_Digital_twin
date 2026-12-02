@@ -6,7 +6,8 @@
 # If cell 5 says that the star is not in the camera window, run find_star.py.
 # If a loop stops, bench.flat() puts the mirror back on its flat.
 #
-# Every image of the bench is shown next to the one the twin gives for the same operation.
+# Every image of the bench is shown next to the ones the twin gives for the same operation:
+# the twin through the camera of the bench (same exposure, same frames), and the twin without noise.
 # The twin has its own aberration (20 nm rms, config.ini): same layout, not the same speckles.
 # The figures are in ghost_twin/figures.py.
 
@@ -15,7 +16,7 @@ import time
 
 import numpy as np
 
-from ghost_twin import config, control, coronagraph, figures, registration
+from ghost_twin import cameras, config, control, coronagraph, figures, registration
 from ghost_twin.real_bench import RealBench
 
 bench = RealBench()                              # the real bench: the camera, on a 128 px window around the star
@@ -26,6 +27,14 @@ probe_nm = config.PROBE_UNITS * config.NM_PER_UNIT       # 18.6 nm: the usual am
 state = control.initial_state()                  # the mirror on its flat (on the bench only the command is used)
 r_in, r_out = 6, 8                               # the dark hole: a half annulus between these two radii, in λ/D
 zone = coronagraph.zone(r_in=r_in, r_out=r_out)
+modes, frequencies = control.control_modes(r_in=r_in, r_out=r_out)    # the Fourier modes of this dark hole
+probes = control.sinc_probes(r_out=r_out)        # two probes of 18.6 nm that light this dark hole
+
+
+def twin_camera(twin_state):
+    # the image of the twin as the camera of the bench would record it: same exposure, same number of frames
+    return control.image(twin, twin_state, noise=True, exposure_us=bench.exposure_us, n_average=bench.n_average)
+
 
 # %% 2. One raw image
 bench.set_exposure(2000)                         # in µs; the camera keeps the nearest value it can do
@@ -82,24 +91,29 @@ print(f'PSF at {bench.exposure_us} µs: maximum {psf.max():.0f} ADU   saturated 
 
 # %% 8. The darks. Turn the source OFF, then run this cell
 dark_psf = bench.raw_image()                     # the dark of the PSF: same exposure, same frames
-bench.peak_per_us = (psf - dark_psf).max() / bench.exposure_us    # the peak of the PSF, in ADU per µs
+bench.set_peak(psf, dark_psf)                    # the peak of the PSF: refused if it saturates, saved in config_local.ini
+print(f'peak of the PSF: {bench.peak_per_us:.0f} ADU per µs   (the camera of the twin uses {config.PEAK_ADU_PER_US:.0f} until the next restart)')
+# the PSF without the mask: the bench, the twin through the camera, the twin without noise
+bench_psf = registration.to_twin_grid((psf - dark_psf) / (bench.peak_per_us * bench.exposure_us), reg, bench.window)
+twin_psf = coronagraph.psf(state.phase(twin), twin)
+twin_psf_camera = cameras.science(twin_psf, np.random.default_rng(), bench.exposure_us, n_average=bench.n_average)
+figures.trio(bench_psf, twin_psf_camera, twin_psf, 'PSF without the mask')
+
 bench.set_exposure(2000)                         # the exposure of the coronagraphic images: your choice
 bench.dark = bench.raw_image()                   # their dark: same exposure, same frames
-print(f'peak of the PSF: {bench.peak_per_us:.0f} ADU per µs   dark: {bench.dark.mean():.1f} ADU on average')
+print(f'dark at {bench.exposure_us} µs: {bench.dark.mean():.1f} ADU on average')
 print('saved in', bench.save('reference', psf=psf, dark_psf=dark_psf, dark=bench.dark,
                              peak_per_us=bench.peak_per_us, exposure_us=bench.exposure_us))
 
 # %% 9. The image in contrast. Source ON, focal-plane mask IN, then run this cell
 start = control.image(bench, state)              # the bench, on its flat: the same function as in simulation
-twin_start = control.image(twin, state)          # the twin, on its flat
+twin_start = control.image(twin, state)          # the twin, on its flat, without noise
 print(f'contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e}   twin {coronagraph.contrast(twin_start, zone):.2e}')
 print(f'pixels without value in the dark hole of the bench (saturated): {np.isnan(start[zone]).sum()}')
-figures.pair(start, twin_start, 'mirror on its flat', zone)
+figures.trio(start, twin_camera(state), twin_start, 'mirror on its flat', zone)
 
 # %% 10. iEFC: the matrix is measured, then the loop digs. Bench first, then the same in the twin
 gain = 0.5                                       # the gain of the iEFC loop
-modes, frequencies = control.control_modes(r_in=r_in, r_out=r_out)    # the Fourier modes of this dark hole
-probes = control.sinc_probes(r_out=r_out)        # two probes of 18.6 nm that light this dark hole
 clock = time.time()
 M = control.iefc_matrix(bench, state, modes, zone, probes)       # on the bench: 8 images per mode
 print(f'matrix measured in {time.time() - clock:.0f} s')
@@ -109,12 +123,18 @@ after = control.image(bench, dug)                # the mirror keeps the command 
 print('saved in', bench.save('iefc', command=dug.command, start=start, after=after,
                              contrast=[line['contrast'] for line in dug.history]))
 
-twin_M = control.iefc_matrix(twin, state, modes, zone, probes)   # in the twin: the same calls
+twin_M = control.iefc_matrix(twin, state, modes, zone, probes)   # in the twin without noise: the same calls
 twin_dug = control.iefc(twin, state, twin_M, modes, zone, probes, n_iter=10, gain=gain)
 twin_after = control.image(twin, twin_dug)
-print(f'iEFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after, zone):.2e}   '
-      f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after, zone):.2e}')
-figures.pair(after, twin_after, 'after iEFC', zone)
+# in the twin through the camera of the bench: every image of the matrix and of the loop has its noise
+noisy_M = control.iefc_matrix(twin, state, modes, zone, probes,
+                              noise=True, exposure_us=bench.exposure_us, n_average=bench.n_average)
+noisy_dug = control.iefc(twin, state, noisy_M, modes, zone, probes, n_iter=10, gain=gain,
+                         noise=True, exposure_us=bench.exposure_us, n_average=bench.n_average)
+print(f'iEFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after, zone):.2e}')
+print(f'            twin through the camera {coronagraph.contrast(twin_start, zone):.2e} -> {noisy_dug.history[-1]["contrast"]:.2e}   '
+      f'twin without noise -> {twin_dug.history[-1]["contrast"]:.2e}')
+figures.trio(after, twin_camera(noisy_dug), twin_after, 'after iEFC', zone)
 
 # %% 11. Does the model describe the bench? The matrix measured on the bench against the model's, mode by mode
 # To reuse a matrix saved earlier, measured for the same dark hole (the file name is printed by cell 10):
@@ -128,7 +148,7 @@ print(f'shape of the response, correlation : median {np.median(correlation):.2f}
 figures.matrix_agreement(frequencies, ratio, correlation)        # which modes agree, which do not
 
 # %% 12. EFC: pair-wise probing estimates the field, the Jacobian comes from the model. Bench, then twin
-gain = 0.5                                                       # the gain of the EFC loop
+gain = 0.1                                                       # the gain of the EFC loop (0.5 goes up again on the bench: 02/12)
 model_state = control.initial_state(rms_nm=0.0)                  # the model: a flat beam
 G_model = control.efc_jacobian(twin, model_state, modes, zone)
 dug_efc = control.efc(bench, state, G_model, modes, zone, probes, n_iter=10, gain=gain)    # the bench starts again from its flat
@@ -136,11 +156,14 @@ after_efc = control.image(bench, dug_efc)
 print('saved in', bench.save('efc', command=dug_efc.command, start=start, after=after_efc,
                              contrast=[line['contrast'] for line in dug_efc.history]))
 
-twin_dug_efc = control.efc(twin, state, G_model, modes, zone, probes, n_iter=10, gain=gain)    # in the twin: the same call
+twin_dug_efc = control.efc(twin, state, G_model, modes, zone, probes, n_iter=10, gain=gain)    # in the twin without noise
 twin_after_efc = control.image(twin, twin_dug_efc)
-print(f'EFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after_efc, zone):.2e}   '
-      f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after_efc, zone):.2e}')
-figures.pair(after_efc, twin_after_efc, 'after EFC', zone)
+noisy_dug_efc = control.efc(twin, state, G_model, modes, zone, probes, n_iter=10, gain=gain,   # in the twin through the camera
+                            noise=True, exposure_us=bench.exposure_us, n_average=bench.n_average)
+print(f'EFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after_efc, zone):.2e}')
+print(f'            twin through the camera {coronagraph.contrast(twin_start, zone):.2e} -> {noisy_dug_efc.history[-1]["contrast"]:.2e}   '
+      f'twin without noise -> {twin_dug_efc.history[-1]["contrast"]:.2e}')
+figures.trio(after_efc, twin_camera(noisy_dug_efc), twin_after_efc, 'after EFC', zone)
 
 # %% 13. Coherent and incoherent light, pixel by pixel (pair-wise probing). Bench, then twin
 bench_state, twin_state = dug, twin_dug          # the dark holes of iEFC; put (state, state) to look at the flat
