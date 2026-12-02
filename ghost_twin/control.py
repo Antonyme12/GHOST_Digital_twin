@@ -60,7 +60,13 @@ def add_residual(state, rms_nm=4.0, channel='static', exponent=2.0, f_min=1.0, f
     raise ValueError("channel: 'static' or 'slm'")
 
 
-def image(bench, state, command=None, noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None):
+def is_real(bench):
+    """True for the real bench (real_bench.RealBench), False for a simulated one (config.Bench)."""
+    return not isinstance(bench, config.Bench)
+
+
+def image(bench, state, command=None, noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None,
+          plot=False):
     """The coronagraphic image for a DM command, in contrast (N_FOCAL x N_FOCAL).
 
     command    : n_act nm of OPD; None means the command of the state
@@ -70,15 +76,26 @@ def image(bench, state, command=None, noise=False, exposure_us=cameras.T_CORO_US
                  noise=True: the ideal image has no exposure time
     rng        : the random generator of the noise. None draws a new one: the noise then
                  changes from one run to the next, as on a real camera
+    plot       : True also shows the image (figures.image)
     Every loop asks for its images here, and nowhere else.
+
+    On the real bench the image comes from the camera: the mirror takes the command, and the
+    exposure and the number of frames are those set on the bench (bench.set_exposure,
+    bench.n_average). noise, exposure_us, n_average and rng are then not used.
     """
-    phase = state.phase(bench, command)                  # the phase in front of the coronagraph, in nm
-    ideal = coronagraph.image(phase, bench)              # the ideal image, in contrast
-    if not noise:
-        return ideal                                     # no camera: the ideal image
-    if rng is None:
-        rng = np.random.default_rng()                    # a new generator: the noise changes at each run
-    return cameras.science(ideal, rng, exposure_us, n_average=n_average)    # the image seen by the camera
+    if is_real(bench):
+        result = bench.image(state.command if command is None else command)    # the real bench: its camera
+    else:
+        phase = state.phase(bench, command)              # the phase in front of the coronagraph, in nm
+        result = coronagraph.image(phase, bench)         # the ideal image, in contrast
+        if noise:
+            if rng is None:
+                rng = np.random.default_rng()            # a new generator: the noise changes at each run
+            result = cameras.science(result, rng, exposure_us, n_average=n_average)    # the image seen by the camera
+    if plot:
+        from . import figures
+        figures.image(result, 'bench' if is_real(bench) else 'twin')
+    return result
 
 
 def residuals(bench, state, command=None):
@@ -90,6 +107,8 @@ def residuals(bench, state, command=None):
     Only the simulation knows this map: a real bench cannot give it.
     A deep dark hole does not mean a small residual: the DM adds its own map to dig it.
     """
+    if is_real(bench):
+        raise RuntimeError('Only the simulation knows the residual aberration: the real bench cannot give it.')
     phase = state.phase(bench, command)                  # static + SLM + DM, in nm
     return np.where(optics.zone(), phase, 0.0)           # nothing is read outside the pupil
 
@@ -180,21 +199,34 @@ def reconstructor(matrix, rcond=config.RCOND):
     return (vt.T * (s / (s ** 2 + alpha ** 2))) @ u.T
 
 
+def _check(measurement):
+    """Stops if a measurement holds a pixel without value (NaN), which only happens on the real bench."""
+    if not np.all(np.isfinite(measurement)):
+        raise RuntimeError('The dark hole holds pixels without value: saturated, or outside the camera window. '
+                           'Lower the exposure.')
+
+
 def _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, stage, plot=False, parameters=''):
     """The focal-plane loop shared by EFC and iEFC: command −= gain·modesᵀ·R·m(command)."""
     command = state.command
     history = list(state.history)
     for iteration in range(n_iter + 1):
         img = image(bench, state, command)
+        if iteration == 0:
+            first_image = img                            # kept for the summary figure
         history.append(dict(stage=stage, iteration=iteration, contrast=coronagraph.contrast(img, zone_)))
+        if is_real(bench):
+            print(f'{stage} iteration {iteration}: contrast {history[-1]["contrast"]:.2e}')    # one line per iteration
         if iteration == n_iter:
             break
-        command = _add(command, -gain * (inverse @ measure(command)), modes)
+        measurement = measure(command)
+        _check(measurement)
+        command = _add(command, -gain * (inverse @ measurement), modes)
     end = replace(state, command=command, history=tuple(history))
     if plot:
         from . import figures
         path = config.RESULTS / f'dig_{stage}.png' if plot is True else plot
-        figures.dark_hole_summary(bench, state, end, zone_, history[-(n_iter + 1):],
+        figures.dark_hole_summary(first_image, img, end.command - state.command, zone_, history[-(n_iter + 1):],
                                   f"{stage.upper()}   n_iter = {n_iter}   gain = {gain}   {parameters}   "
                                   f"{len(modes)} modes", path)
     return end
@@ -292,11 +324,14 @@ def iefc_matrix(bench, state, modes, zone_, probes_, step_nm=config.MODE_UNITS *
     frame (noise=False: ideal images).
     """
     columns = []
-    for mode in modes:
+    for k, mode in enumerate(modes):
+        if is_real(bench) and k % 10 == 0:
+            print(f'iEFC matrix: mode {k} of {len(modes)}')         # on the bench the matrix takes minutes
         plus = _iefc_measurement(bench, state, state.command + step_nm * mode, probes_, zone_,
                                  noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
         minus = _iefc_measurement(bench, state, state.command - step_nm * mode, probes_, zone_,
                                   noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
+        _check(plus - minus)
         columns.append((plus - minus) / (2 * step_nm))
     return np.stack(columns, axis=1)
 
@@ -378,6 +413,8 @@ def efc(bench, state, matrix, modes, zone_, probes_=None, model_bench=config.Ben
               a path saves it there.
     Compare with `iefc` (no model).
     """
+    if is_real(bench) and probes_ is None:
+        raise RuntimeError('The true field is only known in simulation: on the real bench, give probes.')
     inverse = reconstructor(matrix, rcond)               # the inverse of the Jacobian (Tikhonov)
 
     def measure(command):

@@ -10,22 +10,30 @@ It needs two libraries that are installed on the bench PC only: `thorlabs_tsi_sd
 imported when they are used, never before: the rest of the twin runs on any computer.
 
     bench = RealBench()                      # opens the science camera, on a window around the star
-    exposure_us = bench.set_exposure(2000)   # in µs; returns what the camera accepted
-    img = bench.raw_image(n_average=5)       # ADU
+    bench.set_exposure(2000)                 # in µs; returns what the camera accepted
+    bench.n_average = 5                      # the frames averaged in one image
+    raw = bench.raw_image()                  # ADU: every image is taken with it, darks and PSF included
     bench.connect_dm()                       # opens the mirror; nothing is sent
     bench.send_command(command_nm)           # the mirror holds flat + command
     bench.flat()                             # back to the flat
     reg = bench.register()                   # three sines: the star and the orientation of the image
     bench.close()                            # always, at the end
 
+For an image in contrast, the bench must be given two things, taken with `raw_image`:
+
+    bench.dark = dark                        # an image with the source off, same exposure, same frames
+    bench.peak_per_us = peak                 # the peak of the PSF without the focal-plane mask, in ADU per µs
+    img = bench.image(command_nm)            # contrast, on the grid of the twin: what control.image asks for
+
 Only one program can hold the camera: close the old GUI before, and call
 `close()` before opening it again.
 """
 import time
+from datetime import datetime
 
 import numpy as np
 
-from . import config, control, dm, registration
+from . import config, control, dm, figures, registration
 
 def camera_window(center_x, center_y, size=config.CAMERA_SIZE):
     """A window of `size` px around a point of the sensor: (left, top, right, bottom), both ends included.
@@ -66,6 +74,10 @@ class RealBench:
         # 5. the mirror is not connected yet (see connect_dm), the registration is not measured yet (see register)
         self.dm_send = None
         self.registration = None
+        # 6. the images: how many frames are averaged, and what is needed to turn ADU into contrast
+        self.n_average = config.FRAMES_PER_IMAGE
+        self.dark = None                                        # an image with the source off: to be given
+        self.peak_per_us = None                                 # the peak of the PSF, in ADU per µs: to be given
 
     # ------------------------------------------------------------------ the camera
     def _open_camera(self):
@@ -102,6 +114,7 @@ class RealBench:
             self.camera.exposure_time_us = exposure_us
         self.camera.roi = asked                                 # ask
         self.window = tuple(self.camera.roi)                    # read back what the camera accepted
+        self.dark = None                                        # a dark belongs to one window: it must be taken again
         return self.window
 
     def set_exposure(self, exposure_us):
@@ -109,16 +122,24 @@ class RealBench:
 
         The camera has a minimum (29 µs): below it, the value returned is not the value asked.
         Use the returned value to normalise an image.
+        A dark belongs to one exposure: if the exposure changes, `self.dark` is forgotten.
         """
+        before = self.exposure_us
         self.camera.exposure_time_us = int(exposure_us)         # ask
         self.exposure_us = int(self.camera.exposure_time_us)    # read back what the camera really uses
+        if self.exposure_us != before:
+            self.dark = None                                    # the dark of the other exposure is no longer valid
         return self.exposure_us
 
-    def raw_image(self, n_average=1):
-        """One image of the window, in ADU: the mean of `n_average` frames.
+    def raw_image(self, n_average=None, plot=False):
+        """One image of the window, in ADU: the mean of `n_average` frames at the current exposure.
 
-        Nothing is subtracted: the dark and the normalisation come in a later step.
+        n_average: None uses `self.n_average`.
+        plot     : True also shows the image (figures.raw)
+        Nothing is subtracted. The darks and the PSF are taken with this same function.
         """
+        if n_average is None:
+            n_average = self.n_average
         self.camera.frames_per_trigger_zero_for_unlimited = 1   # one frame per trigger
         self.camera.arm(2)                                      # get the camera ready, with room for 2 frames
         self.has_taken_frames = True                            # from now on its window cannot be changed (see set_window)
@@ -132,7 +153,49 @@ class RealBench:
                 frames.append(np.array(frame.image_buffer, dtype=float))    # a copy of the frame, in ADU
         finally:
             self.camera.disarm()                                # always release the camera, even after an error
-        return np.mean(frames, axis=0)                          # the mean frame
+        mean_frame = np.mean(frames, axis=0)                    # the mean frame
+        if plot:
+            figures.raw(mean_frame, f'raw image, {self.exposure_us} µs, {n_average} frames')
+        return mean_frame
+
+    def image(self, command_nm=None):
+        """The image for a command of the mirror, in contrast, on the grid of the twin.
+
+        command_nm: n_act values (484), nm of OPD; None leaves the mirror as it is.
+        This is what `control.image` asks for, so that every loop of the twin runs on the bench.
+        The image is taken with the current exposure and `self.n_average` frames:
+            contrast = (raw − self.dark) / (self.peak_per_us × exposure)
+        then it is put on the grid of the twin (registration.to_twin_grid).
+        A saturated pixel has no value: it is NaN.
+        """
+        # 1. the three things that must have been given before
+        if self.registration is None:
+            raise RuntimeError('No registration: run register() first.')
+        if self.dark is None:
+            raise RuntimeError('No dark for this exposure: take one with the source off, bench.dark = bench.raw_image().')
+        if self.peak_per_us is None:
+            raise RuntimeError('No reference: give the peak of the PSF without the focal-plane mask, bench.peak_per_us = ...')
+        # 2. the command, then the image in ADU
+        if command_nm is not None:
+            self.send_command(command_nm)
+        raw = self.raw_image()
+        # 3. from ADU to contrast
+        contrast = (raw - self.dark) / (self.peak_per_us * self.exposure_us)
+        contrast[raw >= 0.98 * config.MAX_ADU] = np.nan         # a saturated pixel has no value
+        # 4. on the grid of the twin
+        return registration.to_twin_grid(contrast, self.registration, self.window)
+
+    def save(self, name, **arrays):
+        """Saves arrays in the folder of the day, outside the repository. Returns the path of the file.
+
+        The file is <SESSIONS_FOLDER>/<year-month-day>/<hour-minute-second>_<name>.npz (config.ini).
+        """
+        now = datetime.now()
+        folder = config.SESSIONS_FOLDER / now.strftime('%Y-%m-%d')
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (now.strftime('%H%M%S') + '_' + name + '.npz')
+        np.savez(path, **arrays)
+        return path
 
     # ------------------------------------------------------------------ the mirror
     def connect_dm(self):
@@ -179,7 +242,7 @@ class RealBench:
 
     # ------------------------------------------------------------ the registration
     def register(self, frequency=6, diagonal=4, amplitude_nm=config.PROBE_UNITS * config.NM_PER_UNIT,
-                 n_average=5, scale=config.BENCH_Q):
+                 n_average=None, scale=config.BENCH_Q):
         """Measures where the star falls on the sensor and how the image is turned, with three sines.
 
         The mirror takes three sines in turn, (frequency, 0), (0, frequency) and (diagonal, diagonal)

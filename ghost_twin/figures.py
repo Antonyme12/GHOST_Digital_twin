@@ -1,35 +1,103 @@
 # -*- coding: utf-8 -*-
 """
-The figures of the loops: the summary of a dark hole (plot=True in control).
+The figures: an image, a bench image next to its twin, the summary of a dark hole.
 
-Nothing physical here: each function receives what the loop recorded and
-draws it. matplotlib is only imported when plotting, so that the rest of the
-twin does not depend on it.
+Nothing physical here: each function receives images that are already computed or
+measured, and draws them. matplotlib is only imported when plotting, so that the
+rest of the twin does not depend on it.
+
+    figures.image(img, 'the twin')                          # one image in contrast (plot=True in control.image)
+    figures.pair(bench_image, twin_image, 'on the flat')    # the bench next to the twin
+    figures.raw(frame, 'raw image')                         # a camera frame in ADU (plot=True in raw_image)
 """
 import numpy as np
 
 from . import coronagraph, dm
 
 
-def dark_hole_summary(bench, before, after, zone_, history, parameters, path):
-    """Before / after, the DM command on its grid, the convergence; saved to `path`."""
+def _contrast_panel(axis, img, title, zone_):
+    """One image on the grid of the twin, in log10 contrast, with the outline of the dark hole."""
+    u, v = coronagraph.focal_coordinates()
+    rendered = axis.imshow(np.log10(np.clip(img, 1e-8, None)), origin='lower', extent=[u.min(), u.max(), v.min(), v.max()],
+                           vmin=-7, vmax=-2)
+    if zone_ is not None:
+        axis.contour(u, v, zone_.astype(float), levels=[0.5], colors='c', linewidths=0.8)
+    axis.set(title=title, xlim=(-12, 12), ylim=(-12, 12), xlabel='u (λ/D)', ylabel='v (λ/D)')
+    return rendered
+
+
+def image(img, title='', zone_=None):
+    """Shows one image in contrast (N_FOCAL x N_FOCAL, the grid of the twin). zone_: the dark hole to outline."""
+    import matplotlib.pyplot as plt
+
+    figure, axis = plt.subplots(figsize=(5.5, 4.4))
+    rendered = _contrast_panel(axis, img, title, zone_)
+    figure.colorbar(rendered, ax=axis, label='log10 contrast')
+    plt.show()
+
+
+def pair(bench_image, twin_image, title='', zone_=None):
+    """Shows the same image on the bench and in the twin, side by side, in contrast."""
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(1, 2, figsize=(10, 4))
+    _contrast_panel(axes[0], bench_image, 'bench: ' + title, zone_)
+    rendered = _contrast_panel(axes[1], twin_image, 'twin: ' + title, zone_)
+    figure.colorbar(rendered, ax=axes, label='log10 contrast')
+    plt.show()
+
+
+def raw(frame, title=''):
+    """Shows a camera frame, in ADU (or a difference of frames), with the orientation of the old GUI."""
+    import matplotlib.pyplot as plt
+
+    figure, axis = plt.subplots(figsize=(5.5, 4.4))
+    rendered = axis.imshow(frame, origin='lower')
+    axis.set(title=title, xlabel='px of the camera window', ylabel='px of the camera window')
+    figure.colorbar(rendered, ax=axis, label='ADU')
+    plt.show()
+
+
+def spots(bench_spots, twin_spots, fx, fy, zone_=None):
+    """Shows the spots of a sine on the bench and in the twin, with crosses where they are expected: ±(fx, fy) λ/D.
+
+    Both images are on the grid of the twin; each one has its own scale (ADU on the bench, contrast in the twin).
+    """
+    import matplotlib.pyplot as plt
+
+    u, v = coronagraph.focal_coordinates()
+    figure, axes = plt.subplots(1, 2, figsize=(10, 4))
+    for axis, img, name in ((axes[0], bench_spots, 'bench'), (axes[1], twin_spots, 'twin')):
+        bound = np.nanmax(img)
+        axis.imshow(img, origin='lower', extent=[u.min(), u.max(), v.min(), v.max()], cmap='RdBu_r', vmin=-bound, vmax=bound)
+        axis.plot([fx, -fx], [fy, -fy], 'k+', ms=14)                # where the two spots are expected
+        if zone_ is not None:
+            axis.contour(u, v, zone_.astype(float), levels=[0.5], colors='g', linewidths=0.8)
+        axis.set(title=f'{name}: the spots of the sine ({fx}, {fy})', xlim=(-10, 10), ylim=(-10, 10),
+                 xlabel='u (λ/D)', ylabel='v (λ/D)')
+    plt.show()
+
+
+def dark_hole_summary(image_before, image_after, command_added, zone_, history, parameters, path):
+    """Before / after, the command added to the DM on its grid, the convergence; saved to `path`.
+
+    The two images are those the loop took at its first and at its last iteration.
+    """
     import matplotlib.pyplot as plt
 
     u, v = coronagraph.focal_coordinates()
     extent = [u.min(), u.max(), v.min(), v.max()]
     figure, axes = plt.subplots(1, 4, figsize=(20, 4.6))
-    for axis, state, title in ((axes[0], before, 'before'), (axes[1], after, 'after')):
-        img = coronagraph.image(state.phase(bench), bench)
+    for axis, img, title in ((axes[0], image_before, 'before'), (axes[1], image_after, 'after')):
         rendered = axis.imshow(np.log10(np.clip(img, 1e-12, None)), origin='lower', extent=extent,
                                vmin=-10, vmax=-3, cmap='inferno')
         axis.contour(u, v, zone_.astype(float), levels=[0.5], colors='c', linewidths=0.8)
         axis.set(xlim=(-12, 12), ylim=(-12, 12), xlabel='u (λ/D)', ylabel='v (λ/D)',
                  title=f"{title}: contrast {coronagraph.contrast(img, zone_):.2e}")
         figure.colorbar(rendered, ax=axis, label='log10 contrast')
-    delta = after.command - before.command
-    bound = np.nanmax(np.abs(delta)) or 1.0
-    rendered = axes[2].imshow(dm.on_grid(delta), origin='lower', cmap='RdBu_r', vmin=-bound, vmax=bound)
-    axes[2].set(title=f"command added to the DM: {np.std(delta):.2f} nm rms", xlabel='gx', ylabel='gy')
+    bound = np.nanmax(np.abs(command_added)) or 1.0
+    rendered = axes[2].imshow(dm.on_grid(command_added), origin='lower', cmap='RdBu_r', vmin=-bound, vmax=bound)
+    axes[2].set(title=f"command added to the DM: {np.std(command_added):.2f} nm rms", xlabel='gx', ylabel='gy')
     figure.colorbar(rendered, ax=axes[2], label='nm of OPD')
     axes[3].semilogy([line['iteration'] for line in history], [line['contrast'] for line in history], 'o-')
     axes[3].set(xlabel='iteration', ylabel='dark-hole contrast', title='convergence')

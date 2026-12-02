@@ -4,86 +4,138 @@
 # Close the old GUI first: only one program can hold the camera.
 # If a cell fails after the connection, run the last cell before trying again.
 # If cell 5 says that the star is not in the camera window, run find_star.py.
+# If a loop stops, bench.flat() puts the mirror back on its flat.
+#
+# Every image of the bench is shown next to the one the twin gives for the same operation.
+# The twin has its own aberration (40 nm rms, config.ini): same layout, not the same speckles.
+# The figures are in ghost_twin/figures.py.
 
 # %% 1. Connect to the science camera (the mirror is not touched)
-import matplotlib.pyplot as plt
 import numpy as np
 
-from ghost_twin import config, control, coronagraph, registration
+from ghost_twin import config, control, coronagraph, figures, registration
 from ghost_twin.real_bench import RealBench
 
-probe_nm = config.PROBE_UNITS * config.NM_PER_UNIT       # 18.6 nm: the usual amplitude of a probe (config.ini)
-
-bench = RealBench()                              # opens the camera on a 128 px window around the star (config.ini)
+bench = RealBench()                              # the real bench: the camera, on a 128 px window around the star
+twin = config.Bench()                            # the twin: the same functions, in simulation
 print('camera window (left, top, right, bottom):', bench.window)
 
-# %% 2. One raw image
-exposure_us = bench.set_exposure(2000)           # in µs; the camera answers what it accepted
-img = bench.raw_image(n_average=5)               # ADU, the mean of 5 frames
-print(f'exposure {exposure_us} µs   shape {img.shape}   min {img.min():.0f} ADU   max {img.max():.0f} ADU   '
-      f'saturated pixels: {(img >= config.MAX_ADU).sum()}')
+probe_nm = config.PROBE_UNITS * config.NM_PER_UNIT       # 18.6 nm: the usual amplitude of a probe (config.ini)
+state = control.initial_state()                  # the mirror on its flat (on the bench only the command is used)
+zone = coronagraph.zone()                        # the dark hole: half annulus, 3-5 λ/D
 
-plt.imshow(img, origin='lower')                  # same orientation as the old GUI
-plt.colorbar(label='ADU')
-plt.title(f'raw image, {exposure_us} µs')
-plt.show()
+# %% 2. One raw image
+bench.set_exposure(2000)                         # in µs; the camera keeps the nearest value it can do
+bench.n_average = 5                              # the frames averaged in one image
+img = bench.raw_image(plot=True)                 # ADU
+print(f'exposure {bench.exposure_us} µs   shape {img.shape}   min {img.min():.0f} ADU   max {img.max():.0f} ADU   '
+      f'saturated pixels: {(img >= config.MAX_ADU).sum()}')
 
 # %% 3. Connect to the mirror (nothing is sent: the mirror does not move)
 bench.connect_dm()
 print('mirror connected')
 
 # %% 4. Mirror test: a sine makes two spots, the flat removes them
-bench.flat()                                             # the mirror goes to its flat
-before = bench.raw_image(n_average=5)
 sine = control.fourier_mode(6, 0, amplitude_nm=probe_nm) # 6 cycles across the pupil, 18.6 nm
+bench.flat()                                             # the mirror goes to its flat
+before = bench.raw_image()
 bench.send_command(sine)                                 # the mirror holds flat + sine
-with_sine = bench.raw_image(n_average=5)
+with_sine = bench.raw_image()
 bench.flat()                                             # back to the flat
-after = bench.raw_image(n_average=5)
+after = bench.raw_image()
 
 y, x = np.unravel_index(np.argmax(with_sine - before), before.shape)    # the brightest spot the sine made
 print(f'brightest spot at ({x}, {y}): {(with_sine - before)[y, x]:+.0f} ADU with the sine, '
       f'{(after - before)[y, x]:+.0f} ADU back on the flat   (image maximum with the sine: {with_sine.max():.0f} ADU)')
-
-bound = (with_sine - before).max()
-fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-axes[0].imshow(with_sine - before, origin='lower', vmin=-bound, vmax=bound, cmap='RdBu_r')
-axes[0].set_title('with the sine, minus the flat')
-axes[1].imshow(after - before, origin='lower', vmin=-bound, vmax=bound, cmap='RdBu_r')
-axes[1].set_title('back on the flat, minus the flat')
-plt.show()
+figures.raw(with_sine - before, 'with the sine, minus the flat')
+figures.raw(after - before, 'back on the flat, minus the flat')
 
 # %% 5. Registration: three sines give the star and the orientation of the image
-exposure_us = bench.set_exposure(300)            # the spots of the sines must not saturate: lower it if they do
+bench.set_exposure(300)                          # the spots of the sines must not saturate: lower it if they do
 reg = bench.register()                           # three sines, in the window of the camera
 print(f'star at ({reg.center[0]:.1f}, {reg.center[1]:.1f}) px of the sensor   (config.ini: {config.STAR_X}, {config.STAR_Y})')
 print(f'angle {reg.angle_deg:+.1f}°   mirrored: {reg.mirrored}')
 print(f'scale used: {reg.scale} px per λ/D (fixed)   measured by the sines: {reg.measured_scale:.3f} px per cycle')
-print('camera window (left, top, right, bottom):', bench.window)
 
-# %% 6. Check: on the grid of the twin, a sine falls where the twin expects it
+# %% 6. Check: a sine falls at the same place on the bench and in the twin
 fx, fy = 5, 3                                            # any frequency: its spots must fall at ±(5, 3) λ/D
 sine = control.fourier_mode(fx, fy, amplitude_nm=probe_nm)
-before = bench.raw_image(n_average=5)                    # the small window, on the flat
+# on the bench: with the sine, with its opposite, on the flat (raw images, put on the grid of the twin)
 bench.send_command(sine)
-plus = bench.raw_image(n_average=5)                      # with the sine
+plus = bench.raw_image()
 bench.send_command(-sine)
-minus = bench.raw_image(n_average=5)                     # with its opposite
+minus = bench.raw_image()
 bench.flat()
+on_flat = bench.raw_image()
+bench_spots = registration.to_twin_grid((plus + minus) / 2 - on_flat, reg, bench.window)
+# in the twin: the same three images
+twin_spots = (control.image(twin, state, sine) + control.image(twin, state, -sine)) / 2 - control.image(twin, state)
+figures.spots(bench_spots, twin_spots, fx, fy, zone)     # the spots must fall under the crosses
 
-spots = (plus + minus) / 2 - before                      # the spots alone (same recipe as the registration)
-on_grid = registration.to_twin_grid(spots, reg, bench.window)    # the same image, on the grid of the twin
-u, v = coronagraph.focal_coordinates()                   # λ/D
-fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-axes[0].imshow(before, origin='lower')
-axes[0].set_title('camera window, on the flat (ADU)')
-axes[1].imshow(on_grid, origin='lower', extent=[u.min(), u.max(), v.min(), v.max()], cmap='RdBu_r',
-               vmin=-np.nanmax(on_grid), vmax=np.nanmax(on_grid))
-axes[1].plot([fx, -fx], [fy, -fy], 'k+', ms=14)          # where the two spots are expected
-axes[1].contour(u, v, coronagraph.zone().astype(float), levels=[0.5], colors='g', linewidths=0.8)    # the dark hole
-axes[1].set(xlim=(-10, 10), ylim=(-10, 10), xlabel='u (λ/D)', ylabel='v (λ/D)',
-            title='a sine, on the grid of the twin')        # the spots must fall under the crosses
-plt.show()
+# %% 7. The PSF. Take the focal-plane mask OUT (source ON), then run this cell
+bench.set_exposure(30)                           # short: the PSF must not saturate
+psf = bench.raw_image(plot=True)
+print(f'PSF at {bench.exposure_us} µs: maximum {psf.max():.0f} ADU   saturated pixels: {(psf >= config.MAX_ADU).sum()}')
+
+# %% 8. The darks. Turn the source OFF, then run this cell
+dark_psf = bench.raw_image()                     # the dark of the PSF: same exposure, same frames
+bench.peak_per_us = (psf - dark_psf).max() / bench.exposure_us    # the peak of the PSF, in ADU per µs
+bench.set_exposure(2000)                         # the exposure of the coronagraphic images: your choice
+bench.dark = bench.raw_image()                   # their dark: same exposure, same frames
+print(f'peak of the PSF: {bench.peak_per_us:.0f} ADU per µs   dark: {bench.dark.mean():.1f} ADU on average')
+print('saved in', bench.save('reference', psf=psf, dark_psf=dark_psf, dark=bench.dark,
+                             peak_per_us=bench.peak_per_us, exposure_us=bench.exposure_us))
+
+# %% 9. The image in contrast. Source ON, focal-plane mask IN, then run this cell
+start = control.image(bench, state)              # the bench, on its flat: the same function as in simulation
+twin_start = control.image(twin, state)          # the twin, on its flat
+print(f'contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e}   twin {coronagraph.contrast(twin_start, zone):.2e}')
+print(f'pixels without value in the dark hole of the bench (saturated): {np.isnan(start[zone]).sum()}')
+figures.pair(start, twin_start, 'mirror on its flat', zone)
+
+# %% 10. iEFC: the matrix is measured, then the loop digs. Bench first, then the same in the twin
+modes, frequencies = control.control_modes()     # the Fourier modes of the dark hole
+probes = control.sinc_probes()                   # two probes of 18.6 nm
+M = control.iefc_matrix(bench, state, modes, zone, probes)       # on the bench: 8 images per mode
+print('saved in', bench.save('iefc_matrix', matrix=M))
+dug = control.iefc(bench, state, M, modes, zone, probes, n_iter=10)
+after = control.image(bench, dug)                # the mirror keeps the command of the dark hole
+print('saved in', bench.save('iefc', command=dug.command, start=start, after=after,
+                             contrast=[line['contrast'] for line in dug.history]))
+
+twin_M = control.iefc_matrix(twin, state, modes, zone, probes)   # in the twin: the same calls
+twin_dug = control.iefc(twin, state, twin_M, modes, zone, probes, n_iter=10)
+twin_after = control.image(twin, twin_dug)
+print(f'iEFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after, zone):.2e}   '
+      f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after, zone):.2e}')
+figures.pair(after, twin_after, 'after iEFC', zone)
+
+# %% 11. EFC: pair-wise probing estimates the field, the Jacobian comes from the model. Bench, then twin
+model_state = control.initial_state(rms_nm=0.0)                  # the model: a flat beam
+G_model = control.efc_jacobian(twin, model_state, modes, zone)
+dug_efc = control.efc(bench, state, G_model, modes, zone, probes, n_iter=10)     # the bench starts again from its flat
+after_efc = control.image(bench, dug_efc)
+print('saved in', bench.save('efc', command=dug_efc.command, start=start, after=after_efc,
+                             contrast=[line['contrast'] for line in dug_efc.history]))
+
+twin_dug_efc = control.efc(twin, state, G_model, modes, zone, probes, n_iter=10)  # in the twin: the same call
+twin_after_efc = control.image(twin, twin_dug_efc)
+print(f'EFC, contrast in the dark hole: bench {coronagraph.contrast(start, zone):.2e} -> {coronagraph.contrast(after_efc, zone):.2e}   '
+      f'twin {coronagraph.contrast(twin_start, zone):.2e} -> {coronagraph.contrast(twin_after_efc, zone):.2e}')
+figures.pair(after_efc, twin_after_efc, 'after EFC', zone)
+
+# %% 12. Coherent and incoherent light, pixel by pixel (pair-wise probing). Bench, then twin
+bench_state, twin_state = dug, twin_dug          # the dark holes of iEFC; put (state, state) to look at the flat
+light = control.coherent_light(bench, bench_state)       # on the bench: 7 images (3 probes, both signs, and no probe)
+twin_light = control.coherent_light(twin, twin_state)    # in the twin, which has no incoherent light
+print(f'bench, in the dark hole: coherent {np.nanmean(light.coherent[zone]):.2e}   '
+      f'incoherent {np.nanmean(light.incoherent[zone]):.2e}')
+print(f'twin,  in the dark hole: coherent {np.nanmean(twin_light.coherent[zone]):.2e}   '
+      f'incoherent {np.nanmean(twin_light.incoherent[zone]):.2e}   (its incoherent is the error of the estimate)')
+print('saved in', bench.save('coherent_light', command=bench_state.command, E_real=light.E_real, E_imag=light.E_imag,
+                             coherent=light.coherent, incoherent=light.incoherent))
+figures.pair(light.coherent, twin_light.coherent, 'coherent light', zone)
+figures.pair(light.incoherent, twin_light.incoherent, 'incoherent light', zone)
 
 # %% Last cell. Disconnect: run it before leaving, and before opening the old GUI
 bench.close()                                    # the mirror goes back to its flat, the camera is released
