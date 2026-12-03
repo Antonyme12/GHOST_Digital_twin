@@ -25,9 +25,6 @@ For an image in contrast, the bench must be given two things, taken with `raw_im
     bench.set_peak(psf, dark_psf)            # the peak of the PSF without the focal-plane mask: checked, kept, saved
     img = bench.image(command_nm)            # contrast, on the grid of the twin: what control.image asks for
 
-`bench.references()` does the registration, the PSF and the darks in one call, and asks for the
-gestures (mask out, source off) one by one.
-
 Only one program can hold the camera: close the old GUI before, and call
 `close()` before opening it again.
 """
@@ -81,7 +78,6 @@ class RealBench:
         self.n_average = config.FRAMES_PER_IMAGE
         self.dark = None                                        # an image with the source off: to be given
         self.peak_per_us = None                                 # the peak of the PSF, in ADU per µs: to be given
-        self.psf = None                                         # the PSF without the mask, in contrast: kept by references()
 
     # ------------------------------------------------------------------ the camera
     def _open_camera(self):
@@ -319,36 +315,6 @@ class RealBench:
         # 5. the star and the orientation, with the fixed scale of the bench
         self.registration = registration.from_sines(pairs[0], pairs[1], pairs[2], frequency, diagonal, scale)
         return self.registration
-
-    # -------------------------------------------------------------- the references
-    def references(self, exposure_us=2000, psf_exposure_us=30, registration_exposure_us=300):
-        """Measures what turns a raw image into contrast: the registration, the peak of the PSF, the dark.
-
-        It asks for the gestures one by one. Start with the source ON and the focal-plane mask IN.
-        exposure_us             : the exposure of the coronagraphic images, in µs: the one the bench keeps
-        psf_exposure_us         : the exposure of the PSF without the mask: it must not saturate
-        registration_exposure_us: the exposure of the three sines: their spots must not saturate
-        Afterwards `image` works, and `self.psf` holds the PSF in contrast, on the grid of the twin.
-        """
-        # 1. the registration: three sines (source ON, mask IN)
-        self.set_exposure(registration_exposure_us)
-        self.register()
-        # 2. the PSF
-        input('Take the focal-plane mask OUT, then press Enter')
-        self.set_exposure(psf_exposure_us)
-        psf = self.raw_image()
-        # 3. the darks
-        input('Turn the source OFF, then press Enter')
-        dark_psf = self.raw_image()
-        self.set_peak(psf, dark_psf)                            # the peak of the PSF, with its dark
-        self.set_exposure(exposure_us)                          # the exposure of the coronagraphic images
-        self.dark = self.raw_image()                            # their dark
-        input('Turn the source ON and put the mask back IN, then press Enter')
-        # 4. the PSF in contrast, on the grid of the twin
-        self.psf = registration.to_twin_grid((psf - dark_psf) / (psf - dark_psf).max(), self.registration, self.window)
-        print(f'star at ({self.registration.center[0]:.1f}, {self.registration.center[1]:.1f}) px   '
-              f'angle {self.registration.angle_deg:+.1f}°   mirrored: {self.registration.mirrored}   '
-              f'peak of the PSF: {self.peak_per_us:.0f} ADU per µs')
 
     # -------------------------------------------------------------------- the end
     def close(self):
