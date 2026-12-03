@@ -23,12 +23,8 @@ from . import cameras, config, control, dm
 
 
 def ncpa_pattern(rms_nm):
-    """A new NCPA pattern for the mirror: a random sum of the Fourier modes, 484 nm of OPD."""
-    modes, frequencies = control.control_modes()         # the Fourier modes of the dark hole of config.ini
-    weights = np.random.default_rng().normal(size=len(modes))    # one random weight per mode
-    pattern = np.zeros(dm.n_actuators())
-    for k in range(len(modes)):
-        pattern = pattern + weights[k] * modes[k]        # the weighted sum of the modes
+    """A new NCPA pattern for the mirror: one random value per actuator, 484 nm of OPD."""
+    pattern = np.random.default_rng().normal(size=dm.n_actuators())    # every actuator on its own: all the degrees of freedom of the mirror
     return pattern * rms_nm / np.std(pattern)            # scaled: rms_nm rms over the actuators
 
 
