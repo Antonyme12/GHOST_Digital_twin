@@ -144,17 +144,22 @@ def contrast(contrast_image, zone_):
     return float(np.mean(contrast_image[zone_]))
 
 
-def radial_contrast(contrast_image, r_in=0.0, r_out=config.HALF_FIELD_LD, step=0.25):
-    """The contrast profile: the mean contrast of full annuli `step` λ/D wide.
+def radial_contrast(contrast_image, r_in=0.0, r_out=config.HALF_FIELD_LD, step=0.25, half=False):
+    """The contrast profile: the mean contrast of annuli `step` λ/D wide.
 
+    half: False reads full annuli; True only their side of the dark hole (u > AXIS_OFFSET).
+          A half dark hole hardly shows on full annuli: the other half is not dug.
     Returns (radii, contrasts), two arrays (n_annuli,): the middle of each
     annulus in λ/D, and its mean contrast (nan if empty).
     """
     u, v = focal_coordinates()
     r = np.hypot(u, v)
-    edges = np.arange(r_in, r_out, step)
-    contrasts = [float(np.mean(contrast_image[(r >= a) & (r < a + step)]))
-                 if np.any((r >= a) & (r < a + step)) else np.nan for a in edges]
+    side = u > config.AXIS_OFFSET if half else np.ones(r.shape, dtype=bool)    # the pixels that count
+    edges = np.arange(r_in, r_out, step)                         # the inner radius of each annulus
+    contrasts = []
+    for a in edges:
+        ring = (r >= a) & (r < a + step) & side                  # the pixels of this annulus
+        contrasts.append(float(np.mean(contrast_image[ring])) if np.any(ring) else np.nan)
     return edges + step / 2, np.array(contrasts)
 
 

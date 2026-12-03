@@ -11,10 +11,14 @@ rest of the twin does not depend on it.
     figures.trio(bench_image, twin_camera, twin_image, 'on the flat')    # bench, twin with the camera, twin without noise
     figures.raw(frame, 'raw image')                         # a camera frame in ADU (plot=True in raw_image)
     figures.matrix_agreement(frequencies, ratio, correlation)    # the bench against the model, mode by mode
+    figures.images([flat, after], ['flat', 'after'], zone)  # several images side by side, each with its title
+    figures.setup(bench, state, zone)                       # the static aberration, the Lyot stop, the dark hole
+    figures.radial_contrast([flat, after], ['flat', 'after'], zone, half=True)    # the contrast against the radius
+    figures.convergence([dug], ['EFC'])                     # the mean contrast in the dark hole at each iteration
 """
 import numpy as np
 
-from . import coronagraph, dm
+from . import config, coronagraph, dm, optics
 
 
 def _contrast_panel(axis, img, title, zone_):
@@ -59,6 +63,78 @@ def trio(bench_image, twin_camera_image, twin_image, title='', zone_=None):
     rendered = _contrast_panel(axes[2], twin_image, 'twin without noise', zone_)
     figure.colorbar(rendered, ax=axes, label='log10 contrast')
     figure.suptitle(title)
+    plt.show()
+
+
+def images(imgs, titles, zone_=None):
+    """Shows several images in contrast side by side, each with its title. zone_: the dark hole to outline."""
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(1, len(imgs), figsize=(5 * len(imgs), 4.3), squeeze=False)
+    for axis, img, title in zip(axes[0], imgs, titles):
+        rendered = _contrast_panel(axis, img, title, zone_)
+    figure.colorbar(rendered, ax=axes, label='log10 contrast')
+    plt.show()
+
+
+def setup(bench, state, zone_):
+    """Shows what the twin holds: the static aberration, the Lyot stop in the pupil, the dark hole around the mask."""
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(1, 3, figsize=(15, 4.3))
+    # 1. the static aberration, on the pupil
+    in_pupil = optics.zone()
+    bound = np.abs(state.static[in_pupil]).max()
+    rendered = axes[0].imshow(np.where(in_pupil, state.static, np.nan), origin='lower', cmap='RdBu_r', vmin=-bound, vmax=bound)
+    axes[0].set(title=f'static aberration: {optics.rms(state.static):.1f} nm rms', xlabel='pupil px', ylabel='pupil px')
+    figure.colorbar(rendered, ax=axes[0], label='nm of OPD')
+    # 2. the Lyot stop of this bench, and the edge of the pupil
+    axes[1].imshow(coronagraph.lyot(bench.lyot, bench.lyot_offset), origin='lower', cmap='gray')
+    axes[1].contour(optics.pupil(), levels=[0.5], colors='c', linewidths=0.8)
+    axes[1].set(title='Lyot stop (white) in the pupil (line)', xlabel='pupil px', ylabel='pupil px')
+    # 3. the dark hole on the science image, and the focal-plane mask
+    u, v = coronagraph.focal_coordinates()
+    axes[2].imshow(zone_, origin='lower', extent=[u.min(), u.max(), v.min(), v.max()], cmap='gray')
+    axes[2].add_patch(plt.Circle((0, 0), config.FPM_DIAM_LD / 2, fill=False, color='c'))
+    axes[2].set(title='dark hole (white), focal-plane mask (circle)', xlim=(-12, 12), ylim=(-12, 12),
+                xlabel='u (λ/D)', ylabel='v (λ/D)')
+    figure.tight_layout()
+    plt.show()
+
+
+def radial_contrast(imgs, labels, zone_=None, half=False):
+    """Plots the contrast against the distance to the star, one curve per image (coronagraph.radial_contrast).
+
+    zone_: the dark hole, to shade its radii
+    half : False reads full annuli; True only their side of the dark hole (u > AXIS_OFFSET)
+    """
+    import matplotlib.pyplot as plt
+
+    figure, axis = plt.subplots(figsize=(6, 4))
+    for img, label in zip(imgs, labels):
+        radii, contrasts = coronagraph.radial_contrast(img, half=half)
+        axis.semilogy(radii, contrasts, label=label)
+    if zone_ is not None:
+        u, v = coronagraph.focal_coordinates()
+        r = np.hypot(u, v)[zone_]                                    # the radii of the pixels of the dark hole
+        axis.axvspan(r.min(), r.max(), color='c', alpha=0.15)        # the dark hole, shaded
+    axis.set(xlabel='distance to the star (λ/D)', ylabel='mean contrast', xlim=(0, 12))
+    axis.grid(alpha=0.3)
+    axis.legend()
+    plt.show()
+
+
+def convergence(states, labels):
+    """Plots the mean contrast in the dark hole at each iteration, one curve per loop (the history of its state)."""
+    import matplotlib.pyplot as plt
+
+    figure, axis = plt.subplots(figsize=(6, 4))
+    for state, label in zip(states, labels):
+        contrasts = [line['contrast'] for line in state.history]    # one value per iteration
+        axis.semilogy(range(len(contrasts)), contrasts, 'o-', label=label)
+    axis.set(xlabel='iteration', ylabel='mean contrast in the dark hole')
+    axis.grid(alpha=0.3)
+    axis.legend()
     plt.show()
 
 
