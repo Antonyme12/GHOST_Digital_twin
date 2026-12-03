@@ -1,16 +1,9 @@
 # GHOST Digital Twin
 
-The digital twin of the GHOST bench (ESO) in its dark-hole configuration: a BMC 492 DM corrects,
-a classical Lyot coronagraph (4 λ/D focal-plane mask, hexagonal Lyot stop of 0.876 D) blocks the star, and a
-dark hole is dug by EFC, iEFC or pair-wise probing.
-
-The code is written in numpy, without HCIPy. It has the same architecture as Morisot, the MITHiC
-twin: independent functions that a script chains together, and a frozen state passed from step
-to step. By default the DM and the Lyot stop are the measured ones, and everything else is ideal:
-no misregistration, masks in place, no noise.
-
-**Start with [`tutorial.ipynb`](tutorial.ipynb)**: it goes through the bench, the state, the DM,
-the coronagraph, EFC, iEFC and pair-wise probing, with a figure for each step.
+A simulation of the GHOST bench (ESO) in its dark-hole configuration, written in numpy.
+It models the BMC 492 deformable mirror, the classical Lyot coronagraph (4 λ/D mask, the Lyot
+stop measured on the bench) and the science camera, at 770 nm.
+The same functions run on the simulation and on the real bench.
 
 I coded everything from scratch, to understand it myself and, later, to make this twin differentiable, as was done for the MagAO-X digital twin.
 
@@ -34,78 +27,68 @@ source .venv/bin/activate
 pip install -e . jupyter
 ```
 
-`-e` installs the folder itself, without copying it: when the code is edited, Python sees the
-change. The data (`data/`) are read next to the code, hence this install rather than a plain
-`pip install .`. `jupyter` is only needed for the tutorial.
+Python 3.10 or later.
 
-## Simulate
+## Start
+
+Run `tutorial.ipynb`. It takes about 15 seconds and shows the bench, the images, the EFC and
+iEFC matrices, a dark hole with each, the coherent light and the environment.
+
+Units:
+
+- Phase maps and DM commands are in nm of OPD. A command has 484 values, added to the flat.
+- Images are in contrast: 1 is the peak of the PSF without the focal-plane mask. They are 161 × 161 px, 4 px per λ/D.
+- Focal coordinates u, v are in λ/D.
+
+## Simulation or bench
+
+Every function takes the bench as its first argument.
 
 ```python
-import ghost_twin
-from ghost_twin import control, coronagraph
+bench = ghost_twin.Bench()                 # the simulation
+bench = RealBench()                        # the real bench (ghost_twin.real_bench)
 
-bench = ghost_twin.Bench()                         # measured DM and Lyot stop, everything in place
-state = control.initial_state()                    # 20 nm rms of static aberration, DM flat
-zone = coronagraph.zone()                          # 3-5 λ/D half annulus, u > 1: 337 px
-modes, frequencies = control.control_modes()       # the 104 Fourier modes of the bench
-
-G = control.efc_jacobian(bench, state, modes, zone)
-state = control.efc(bench, state, G, modes, zone, n_iter=30, plot=True)         # -> results/dig_efc.png
-print(state.history[-1]['contrast'])               # ~1e-7
-
-probes = control.sinc_probes()
-M = control.iefc_matrix(bench, state, modes, zone, probes)
-state = control.iefc(bench, state, M, modes, zone, probes, n_iter=30)
+image = control.image(bench, state, command)
 ```
 
-To change the bench: `ghost_twin.Bench(dm='gauss')` for Gaussian influence functions,
-`lyot='circ'` for an ideal disc of 0.876 D instead of the Lyot stop measured on the bench (the default, `'real'`),
-`misregistration=ghost_twin.Misregistration(rotation_deg=5)` to rotate the DM,
-`fpm=ghost_twin.Offset(dx_um=5)` to shift the focal-plane mask, `lyot_offset=ghost_twin.LyotOffset(dx=0.01)`
-to shift the stop.
+On the bench PC, run `bench.py` cell by cell in VS Code. It goes from the connection to a dark
+hole. `bench_checks.py` compares each step with the twin. `find_star.py` finds the star when it
+has left the camera window.
+
+Measured on the bench on 2 December 2026, in a 6–8 λ/D dark hole: iEFC converges with a gain
+of 1. EFC, whose matrix comes from the twin, converges only with a gain of 0.1.
+
+The simulated bench can be changed:
+
+```python
+ghost_twin.Bench(dm='gauss')                                    # Gaussian influence functions
+ghost_twin.Bench(lyot='circ')                                   # a disc of 0.876 D instead of the measured stop
+ghost_twin.Bench(misregistration=ghost_twin.Misregistration(rotation_deg=5))    # the DM rotated by 5°
+ghost_twin.Bench(fpm=ghost_twin.Offset(dx_um=5))                # the focal-plane mask shifted by 5 µm
+ghost_twin.Bench(lyot_offset=ghost_twin.LyotOffset(dx=0.01))    # the Lyot stop shifted by 1 % of D
+```
 
 ## The code
 
-| module | what it does |
+| file | content |
 |---|---|
-| `config.py` | the bench constants, with their sources; `Bench`, `Misregistration`, `Offset`, `LyotOffset` |
-| `optics.py` | the pupil, the MFT, the shifted mask, the Zernike polynomials, the phase screens |
-| `dm.py` | the BMC 492: the bench grid, the measured or Gaussian IFs, the bench units |
-| `coronagraph.py` | the Lyot coronagraph via Babinet, the circular or measured Lyot stop, the contrast image, the dark-hole shapes |
-| `cameras.py` | the science camera: bias, dark current, photons, read noise, 16 bits |
-| `control.py` | the state, the bench modes and probes, EFC, iEFC, pair-wise probing |
-| `figures.py` | the summary figure of a dark hole (`plot=True`) |
-
-The conventions: a phase map is an OPD in nm on 256 × 256 px; the DM command is a vector of
-484 nm of OPD, in the bench order (`dm_coord.mat`); u, v are in λ/D.
+| `config.ini` | every number of the bench, with its source |
+| `ghost_twin/config.py` | reads `config.ini`; `Bench`, `Misregistration`, `Offset`, `LyotOffset` |
+| `ghost_twin/optics.py` | pupil, Fourier transforms, Zernike polynomials, phase screens |
+| `ghost_twin/dm.py` | the BMC 492, with measured or Gaussian influence functions |
+| `ghost_twin/coronagraph.py` | the Lyot coronagraph, the image in contrast, the dark-hole zones |
+| `ghost_twin/cameras.py` | the science camera: photon noise, read noise, dark, 16 bits |
+| `ghost_twin/control.py` | the state, the modes, the probes, EFC, iEFC, pair-wise probing |
+| `ghost_twin/figures.py` | the figures |
+| `ghost_twin/environment.py` | `step(command)` returns the image, in simulation or on the bench |
+| `ghost_twin/real_bench.py` | the camera and the mirror of the real bench |
+| `ghost_twin/registration.py` | where the star is on the camera and how the image is oriented |
 
 ## The data
 
-| file | what it is |
-|---|---|
-| `data/ifun_bmc492_92x92.fits` | the 492 measured influence functions of the DM (32 MB) |
-| `data/dm_coord.mat` | the position of each actuator on the 24 × 24 grid |
-| `data/25CW019#039_FLAT_MAP_COMMANDS.txt` | the vendor flat |
-| `data/lyot_stop_20260630.npz` | the Lyot stop seen by the science camera in a pupil plane on 30/06, binarised (`Bench()`, `lyot='real'`) |
+`data/` holds what the code reads from the bench: the 492 measured influence functions of the
+DM, the position of the actuators, the vendor flat, and the Lyot stop imaged on 30 June 2026.
 
-These are GHOST bench data: do not make this repository public without the team's agreement.
+## Not in the twin yet
 
-## The files of this repository
-
-| file | why it is here |
-|---|---|
-| `README.md` | the front page GitHub shows: this text |
-| `tutorial.ipynb` | how to use the twin, step by step, with its outputs |
-| `RENAMING.md` | the former French names and their English replacements |
-| `pyproject.toml` | the package name and its dependencies; read by `pip install -e .` |
-| `.gitignore` | what git must not send: the Python caches, the figures, the environment |
-| `ghost_twin/` | the code |
-| `data/` | what the code reads from the bench |
-
-No licence for now: without one, the code remains its author's. To be decided with the team
-before making the repository public.
-
-## Not yet carried over from the former twin (ghost_pkg, HCIPy)
-
-The measured pupil amplitude, the measured misregistration (the `Misregistration` structure is ready
-to receive it) and broadband light. The measured Lyot stop is in since 8 November, and is the default.
+The measured pupil amplitude, the measured misregistration, broadband light and incoherent light.
