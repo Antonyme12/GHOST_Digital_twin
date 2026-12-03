@@ -22,10 +22,37 @@ import numpy as np
 from . import cameras, config, control, dm
 
 
-def ncpa_pattern(rms_nm):
-    """A new NCPA pattern for the mirror: one random value per actuator, 484 nm of OPD."""
-    pattern = np.random.default_rng().normal(size=dm.n_actuators())    # every actuator on its own: all the degrees of freedom of the mirror
-    return pattern * rms_nm / np.std(pattern)            # scaled: rms_nm rms over the actuators
+def ncpa_pattern(rms_nm, exponent=2.0, tip_tilt=False):
+    """A new NCPA pattern for the mirror: a random map with a PSD in f^-exponent, one value per actuator (484 nm of OPD).
+
+    Same construction as HCIPy's make_power_law_error. exponent = 0 gives white noise;
+    2 to 4 give smooth maps, where the large shapes dominate.
+    tip_tilt: True keeps the tip and the tilt of the map; False removes them, like the piston.
+    """
+    n = config.N_ACT                                     # the mirror is a grid of 24 x 24 actuators
+    # 1. white noise on the grid of the actuators
+    noise = np.random.default_rng().normal(size=(n, n))
+    # 2. the weight of each spatial frequency: f^(-exponent/2) in amplitude, so f^-exponent in PSD
+    fx, fy = np.meshgrid(np.fft.fftfreq(n), np.fft.fftfreq(n))
+    f = np.hypot(fx, fy)                                 # the spatial frequency, in cycles per actuator
+    f[0, 0] = 1.0                                        # avoids a division by zero
+    weight = f ** (-exponent / 2.0)
+    weight[0, 0] = 0.0                                   # no piston
+    # 3. the weighted noise, back as a map
+    full_map = np.real(np.fft.ifft2(np.fft.fft2(noise) * weight))
+    # 4. one value per actuator
+    gx, gy = dm.bench_grid()                             # where the 492 actuators are on the grid
+    kept = dm.active_actuators()                         # the 484 the twin drives
+    pattern = full_map[gy[kept], gx[kept]]
+    # 5. without tip_tilt: the plane that the beam sees in the map is removed (its piston, its tip and its tilt)
+    if not tip_tilt:
+        xn, yn = dm.normalized_positions()               # where the actuators are, in pupil diameters
+        in_pupil = np.hypot(xn, yn) <= 0.5               # the actuators under the beam
+        plane = np.column_stack([np.ones(len(xn)), xn, yn])              # piston, tip, tilt
+        coefficients = np.linalg.lstsq(plane[in_pupil], pattern[in_pupil], rcond=None)[0]    # the plane closest to the map, under the beam
+        pattern = pattern - plane @ coefficients         # removed on the whole mirror
+    # 6. scaled to rms_nm
+    return pattern * rms_nm / np.sqrt(np.mean(pattern ** 2))    # rms_nm rms over the actuators
 
 
 class EnvironmentSimu:
@@ -54,10 +81,10 @@ class EnvironmentSimu:
         self.previous = np.zeros(dm.n_actuators())       # nothing is left on the mirror
         return self.step(np.zeros(dm.n_actuators()))
 
-    def reset(self, rms_nm=10.0):
+    def reset(self, rms_nm=10.0, exponent=2.0, tip_tilt=False):
         """Flattens the mirror, puts a new NCPA pattern on it and returns the image, in contrast."""
         self.previous = np.zeros(dm.n_actuators())       # the mirror forgets its commands
-        return self.step(ncpa_pattern(rms_nm))           # the new pattern goes on the mirror
+        return self.step(ncpa_pattern(rms_nm, exponent, tip_tilt))       # the new pattern goes on the mirror
 
 
 class EnvironmentBench:
@@ -90,10 +117,10 @@ class EnvironmentBench:
         self.previous = np.zeros(dm.n_actuators())       # nothing is left on the mirror
         return self.step(np.zeros(dm.n_actuators()))
 
-    def reset(self, rms_nm=10.0):
+    def reset(self, rms_nm=10.0, exponent=2.0, tip_tilt=False):
         """Flattens the mirror, puts a new NCPA pattern on it and returns the raw image, in ADU."""
         self.previous = np.zeros(dm.n_actuators())       # the mirror forgets its commands
-        return self.step(ncpa_pattern(rms_nm))           # the new pattern goes on the mirror
+        return self.step(ncpa_pattern(rms_nm, exponent, tip_tilt))       # the new pattern goes on the mirror
 
     def close(self):
         """Puts the mirror back on its flat and releases the camera. Run it before leaving."""
