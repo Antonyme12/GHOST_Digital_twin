@@ -31,8 +31,12 @@ Python 3.10 or later.
 
 ## Start
 
-Run `tutorial.ipynb`. It takes about 15 seconds and shows the bench, the images, the EFC and
-iEFC matrices, a dark hole with each, the coherent light and the environment.
+Two notebooks, to run on the bench PC, cell by cell:
+
+- `tutorial.ipynb` shows the twin and the bench side by side: the PSF, the coronagraphic image,
+  the EFC and iEFC matrices, a dark hole with each, the coherent light.
+- `RL_tutorial.ipynb` shows the two environments, `EnvironmentSimu` and `EnvironmentBench`:
+  a command goes to the mirror, an image comes back.
 
 Units:
 
@@ -80,7 +84,7 @@ ghost_twin.Bench(lyot_offset=ghost_twin.LyotOffset(dx=0.01))    # the Lyot stop 
 | `ghost_twin/cameras.py` | the science camera: photon noise, read noise, dark, 16 bits |
 | `ghost_twin/control.py` | the state, the modes, the probes, EFC, iEFC, pair-wise probing |
 | `ghost_twin/figures.py` | the figures |
-| `ghost_twin/environment.py` | `step(command)` returns the image, in simulation or on the bench |
+| `ghost_twin/environment.py` | `EnvironmentSimu` and `EnvironmentBench`: `step(command)` returns the image |
 | `ghost_twin/real_bench.py` | the camera and the mirror of the real bench |
 | `ghost_twin/registration.py` | where the star is on the camera and how the image is oriented |
 
