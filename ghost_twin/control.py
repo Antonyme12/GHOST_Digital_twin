@@ -206,8 +206,12 @@ def _check(measurement):
                            'Lower the exposure.')
 
 
-def _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, stage, plot=False, parameters=''):
-    """The focal-plane loop shared by EFC and iEFC: command −= gain·modesᵀ·R·m(command)."""
+def _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, stage, plot=False, parameters='', leak=0.0):
+    """The focal-plane loop shared by EFC and iEFC: command −= gain·modesᵀ·R·m(command).
+
+    leak: before each correction, this part of what the loop has added to the starting command
+    (state.command) is forgotten. 0: nothing is forgotten.
+    """
     command = state.command
     history = list(state.history)
     for iteration in range(n_iter + 1):
@@ -221,7 +225,8 @@ def _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, stage, plot
             break
         measurement = measure(command)
         _check(measurement)
-        command = _add(command, -gain * (inverse @ measurement), modes)
+        kept = state.command + (1.0 - leak) * (command - state.command)    # the leak: a part of what the loop added is forgotten
+        command = _add(kept, -gain * (inverse @ measurement), modes)
     end = replace(state, command=command, history=tuple(history))
     if plot:
         from . import figures
@@ -357,13 +362,15 @@ def matrix_agreement(measured, model):
 
 
 def iefc(bench, state, matrix, modes, zone_, probes_, rcond=config.RCOND, gain=config.GAIN, n_iter=10,
-         noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None, plot=False):
+         noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None, plot=False, leak=0.0):
     """iEFC: the same loop as EFC, measured with probed images instead of a field, and no model.
 
     matrix: the matrix measured by `iefc_matrix`. Each iteration costs 2 frames per probe.
     noise, exposure_us, n_average, rng: the camera, passed as they are to `image` for each
     frame (noise=False: ideal images).
     plot: True saves the summary to results/dig_iefc.png, a path saves it there.
+    leak: at each iteration, this part of what the loop has added to the starting command is forgotten
+          (0.005 on the bench in August 2026). 0: nothing is forgotten.
     """
     inverse = reconstructor(matrix, rcond)               # the inverse of the measured matrix (Tikhonov)
 
@@ -372,7 +379,7 @@ def iefc(bench, state, matrix, modes, zone_, probes_, rcond=config.RCOND, gain=c
                                  noise=noise, exposure_us=exposure_us, n_average=n_average, rng=rng)
     return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'iefc', plot,
                 f"rcond = {rcond}   {len(probes_)} probes of {np.max(np.abs(probes_)):.1f} nm peak   "
-                f"noise = {'yes' if noise else 'no'}")
+                f"noise = {'yes' if noise else 'no'}", leak)
 
 
 # ------------------------------------------- pair-wise probing, then the EFC loop
@@ -417,7 +424,7 @@ def estimate_field_pwp(bench, state, command, probes_, zone_, model_bench=config
 
 def efc(bench, state, matrix, modes, zone_, probes_=None, model_bench=config.Bench(), rcond=config.RCOND,
         gain=config.GAIN, n_iter=10, noise=False, exposure_us=cameras.T_CORO_US, n_average=1, rng=None,
-        plot=False):
+        plot=False, leak=0.0):
     """EFC: at each iteration the field over the zone is measured, and the Jacobian removes it.
 
     probes_ : the probes of the pair-wise probing, (n_probes, n_act) in nm.
@@ -431,6 +438,8 @@ def efc(bench, state, matrix, modes, zone_, probes_=None, model_bench=config.Ben
               They only act with probes: the true field needs no image.
     plot    : True saves the summary to results/dig_efc.png (dig_efc_pwp.png with probes),
               a path saves it there.
+    leak    : at each iteration, this part of what the loop has added to the starting command is forgotten.
+              0: nothing is forgotten.
     Compare with `iefc` (no model).
     """
     if is_real(bench) and probes_ is None:
@@ -447,10 +456,10 @@ def efc(bench, state, matrix, modes, zone_, probes_=None, model_bench=config.Ben
         return np.concatenate([e.real, e.imag])
 
     if probes_ is None:
-        return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'efc', plot, f"rcond = {rcond}")
+        return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'efc', plot, f"rcond = {rcond}", leak)
     return _dig(bench, state, measure, inverse, modes, zone_, gain, n_iter, 'efc_pwp', plot,
                 f"rcond = {rcond}   pair-wise probing: {len(probes_)} probes   "
-                f"noise = {'yes' if noise else 'no'}")
+                f"noise = {'yes' if noise else 'no'}", leak)
 
 #######################################################################################################################################
 
