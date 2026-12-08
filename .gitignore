@@ -16,3 +16,6 @@ results/
 
 # What this computer measured (written by the code, for instance the peak of the PSF)
 config_local.ini
+
+# What the bench measured for the paper (paper_data_acquisition_4-9.ipynb)
+paper_data/
