@@ -34,7 +34,8 @@ Python 3.10 or later.
 Two notebooks, to run on the bench PC, cell by cell:
 
 - `tutorial.ipynb` shows the twin and the bench side by side: the PSF, the coronagraphic image,
-  the EFC and iEFC matrices, a dark hole with each, the coherent light.
+  the EFC and iEFC matrices, a dark hole with each, the coherent light, then the ELT pupils
+  and the water vapour.
 - `RL_tutorial.ipynb` shows the two environments, `EnvironmentSimu` and `EnvironmentBench`:
   a command goes to the mirror, an image comes back.
 
@@ -70,6 +71,14 @@ ghost_twin.Bench(lyot='circ')                                   # a disc of 0.87
 ghost_twin.Bench(misregistration=ghost_twin.Misregistration(rotation_deg=5))    # the DM rotated by 5°
 ghost_twin.Bench(fpm=ghost_twin.Offset(dx_um=5))                # the focal-plane mask shifted by 5 µm
 ghost_twin.Bench(lyot_offset=ghost_twin.LyotOffset(dx=0.01))    # the Lyot stop shifted by 1 % of D
+ghost_twin.Bench(pupil='elt_asymmetric')                        # the ELT pupil, one wide spider ('elt_symmetric': six equal)
+```
+
+The water vapour of METIS is played by the mirror, on the twin and on the bench:
+
+```python
+vapour = WaterVapour()                     # ghost_twin.residuals
+image = control.image(bench, state, state.command + vapour.command(t))    # t: the step of the wind
 ```
 
 ## The code
@@ -79,12 +88,14 @@ ghost_twin.Bench(lyot_offset=ghost_twin.LyotOffset(dx=0.01))    # the Lyot stop 
 | `config.ini` | every number of the bench, with its source |
 | `ghost_twin/config.py` | reads `config.ini`; `Bench`, `Misregistration`, `Offset`, `LyotOffset` |
 | `ghost_twin/optics.py` | pupil, Fourier transforms, Zernike polynomials, phase screens |
+| `ghost_twin/pupil.py` | the ELT pupils, symmetric and asymmetric (simulation only) |
 | `ghost_twin/dm.py` | the BMC 492, with measured or Gaussian influence functions |
 | `ghost_twin/coronagraph.py` | the Lyot coronagraph, the image in contrast, the dark-hole zones |
 | `ghost_twin/cameras.py` | the science camera: photon noise, read noise, dark, 16 bits |
 | `ghost_twin/control.py` | the state, the modes, the probes, EFC, iEFC, pair-wise probing |
 | `ghost_twin/figures.py` | the figures |
 | `ghost_twin/environment.py` | `EnvironmentSimu` and `EnvironmentBench`: `step(command)` returns the image |
+| `ghost_twin/residuals.py` | `WaterVapour`: the water vapour of METIS, as a mirror command |
 | `ghost_twin/real_bench.py` | the camera and the mirror of the real bench |
 | `ghost_twin/registration.py` | where the star is on the camera and how the image is oriented |
 
@@ -92,6 +103,7 @@ ghost_twin.Bench(lyot_offset=ghost_twin.LyotOffset(dx=0.01))    # the Lyot stop 
 
 `data/` holds what the code reads from the bench: the 492 measured influence functions of the
 DM, the position of the actuators, the vendor flat, and the Lyot stop imaged on 30 June 2026.
+It also holds the two ELT pupil masks of METIS.
 
 ## Not in the twin yet
 

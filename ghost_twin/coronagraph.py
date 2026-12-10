@@ -21,7 +21,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import config, optics
+from . import config, optics, pupil
 
 
 @lru_cache
@@ -66,10 +66,13 @@ def lyot(shape=config.Bench().lyot, offset=config.LyotOffset(), n=config.N_PUP, 
 
 
 @lru_cache
-def peak(shape=config.Bench().lyot, n=config.N_PUP):
-    """The peak of the PSF without the focal-plane mask, Lyot stop of this shape at its nominal place, without aberration."""
+def peak(shape=config.Bench().lyot, n=config.N_PUP, entrance='disc'):
+    """The peak of the PSF without the focal-plane mask, Lyot stop of this shape at its nominal place, without aberration.
+
+    entrance: the entrance pupil, as Bench.pupil ('disc', 'elt_symmetric' or 'elt_asymmetric')
+    """
     *_, to_image = _matrices(n)
-    e = optics.to_focal(optics.pupil(n) * lyot(shape, n=n), to_image)
+    e = optics.to_focal(pupil.entrance(entrance, n) * lyot(shape, n=n), to_image)
     return float(np.max(np.abs(e) ** 2))
 
 
@@ -80,12 +83,12 @@ def propagate(pupil_field, bench=config.Bench(), n=config.N_PUP):
     e = pupil_field * in_front
     lyot_field = e - optics.to_pupil(mask * optics.to_focal(e, to_mask), to_mask, mask_step)
     lyot_field = lyot_field * in_front.conj() * lyot(bench.lyot, bench.lyot_offset, n)
-    return optics.to_focal(lyot_field, to_image) / np.sqrt(peak(bench.lyot, n))
+    return optics.to_focal(lyot_field, to_image) / np.sqrt(peak(bench.lyot, n, bench.pupil))
 
 
 def field(phase_nm, bench=config.Bench(), n=config.N_PUP):
     """The coronagraphic field (N_FOCAL², complex) for a phase in nm."""
-    return propagate(optics.pupil(n) * np.exp(1j * optics.phase_rad(phase_nm)), bench, n)
+    return propagate(pupil.entrance(bench.pupil, n) * np.exp(1j * optics.phase_rad(phase_nm)), bench, n)
 
 
 def _log10(contrast_image, floor=1e-12):
@@ -102,8 +105,8 @@ def image(phase_nm, bench=config.Bench(), n=config.N_PUP, logscale=False):
 def psf(phase_nm, bench=config.Bench(), n=config.N_PUP, logscale=False):
     """The image without the focal-plane mask, Lyot stop in place, in contrast (peak 1 without aberration)."""
     *_, to_image = _matrices(n)
-    lyot_field = optics.pupil(n) * np.exp(1j * optics.phase_rad(phase_nm)) * lyot(bench.lyot, bench.lyot_offset, n)
-    result = np.abs(optics.to_focal(lyot_field, to_image)) ** 2 / peak(bench.lyot, n)
+    lyot_field = pupil.entrance(bench.pupil, n) * np.exp(1j * optics.phase_rad(phase_nm)) * lyot(bench.lyot, bench.lyot_offset, n)
+    result = np.abs(optics.to_focal(lyot_field, to_image)) ** 2 / peak(bench.lyot, n, bench.pupil)
     return _log10(result) if logscale else result
 
 

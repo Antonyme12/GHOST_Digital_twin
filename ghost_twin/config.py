@@ -80,6 +80,11 @@ FPM_DIAM_LD = number(_ini, 'coronagraph', 'fpm_diameter_ld')   # λ/D
 LYOT_RATIO = number(_ini, 'coronagraph', 'lyot_ratio')         # Lyot stop diameter over the pupil diameter
 LYOT_FILE = DATA / _ini.get('coronagraph', 'lyot_file')        # the real stop, seen by the science camera
 
+# --- the pupils of the ELT, simulation only (pupil.py) --------------------------
+ELT_SYMMETRIC_FILE = DATA / _ini.get('pupil', 'elt_symmetric_file')      # the METIS mask, six equal spiders
+ELT_ASYMMETRIC_FILE = DATA / _ini.get('pupil', 'elt_asymmetric_file')    # the METIS mask, one wide spider
+ELT_DIAMETER = number(_ini, 'pupil', 'elt_diameter')           # beam diameters, the circle around the corners of the mask
+
 # --- the grids ----------------------------------------------------------------
 N_PUP = number(_ini, 'grids', 'n_pupil')                       # px across the pupil diameter
 Q = number(_ini, 'grids', 'q')                                 # px per λ/D in the science image of the twin
@@ -141,6 +146,15 @@ CAMERA_TIMEOUT_MS = number(_ini, 'bench', 'camera_timeout_ms') # ms, the longest
 MAX_OFFSET_UNITS = number(_ini, 'bench', 'max_offset_units')   # mirror units, the largest move around the flat
 DM_SETTLE_S = number(_ini, 'bench', 'dm_settle_s')             # s, the wait after a command
 
+# --- the water vapour of METIS, scaled to the bench (residuals.py) ---------------------
+VAPOUR_DIAMETER_M = number(_ini, 'water_vapour', 'telescope_diameter_m')     # m, the pupil that the beam stands for
+VAPOUR_R0_M = number(_ini, 'water_vapour', 'r0_m')                           # m, the Fried parameter at 11 µm
+VAPOUR_OUTER_SCALE_M = number(_ini, 'water_vapour', 'outer_scale_m')         # m
+VAPOUR_SHIFT_M = number(_ini, 'water_vapour', 'shift_per_step_m')            # m, what the screen moves at each step
+VAPOUR_N_PUP = number(_ini, 'water_vapour', 'n_pupil')                       # px across the pupil for the screen
+VAPOUR_FIT_MARGIN = number(_ini, 'water_vapour', 'fit_margin_pitch')         # pitches outside the beam, for the fit by the mirror
+VAPOUR_FIT_REGULARISATION = number(_ini, 'water_vapour', 'fit_regularisation')    # Tikhonov weight of that fit
+
 
 @dataclass(frozen=True)
 class Offset:
@@ -184,9 +198,12 @@ class Bench:
     lyot: 'real' (the stop measured on the bench, LYOT_FILE: hexagonal, at its measured position) or
           'circ' (an ideal disc of LYOT_RATIO D, centred)
     lyot_offset: moves either stop, in fractions of D
+    pupil: 'disc' (the beam of the bench), or the pupil of the ELT in simulation: 'elt_symmetric' or
+          'elt_asymmetric' (pupil.py)
     """
     dm: str = 'real'
     lyot: str = 'real'
     misregistration: Misregistration = Misregistration()
     fpm: Offset = Offset()
     lyot_offset: LyotOffset = LyotOffset()
+    pupil: str = 'disc'
