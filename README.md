@@ -31,11 +31,12 @@ Python 3.10 or later.
 
 ## Start
 
-Two notebooks, to run on the bench PC, cell by cell:
+Three notebooks, to run cell by cell. The last two need the bench PC:
 
-- `tutorial.ipynb` shows the twin and the bench side by side: the PSF, the coronagraphic image,
+- `tutorial_onlysimu.ipynb` runs on the twin alone: the PSF, the coronagraphic image,
   the EFC and iEFC matrices, a dark hole with each, the coherent light, then the ELT pupils
   and the water vapour.
+- `tutorial_onbench.ipynb` runs the same commands on the real bench.
 - `RL_tutorial.ipynb` shows the two environments, `EnvironmentSimu` and `EnvironmentBench`:
   a command goes to the mirror, an image comes back.
 
