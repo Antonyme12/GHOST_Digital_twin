@@ -58,8 +58,7 @@ image = control.image(bench, state, command)
 ```
 
 On the bench PC, run `bench.py` cell by cell in VS Code. It goes from the connection to a dark
-hole. `bench_checks.py` compares each step with the twin. `find_star.py` finds the star when it
-has left the camera window.
+hole. `bench_checks.py` compares each step with the twin.
 
 Measured on the bench on 2 December 2026, in a 6–8 λ/D dark hole: iEFC converges with a gain
 of 1. EFC, whose matrix comes from the twin, converges only with a gain of 0.1.
@@ -89,7 +88,7 @@ image = control.image(bench, state, state.command + vapour.command(t))    # t: t
 | `config.ini` | every number of the bench, with its source |
 | `ghost_twin/config.py` | reads `config.ini`; `Bench`, `Misregistration`, `Offset`, `LyotOffset` |
 | `ghost_twin/optics.py` | pupil, Fourier transforms, Zernike polynomials, phase screens |
-| `ghost_twin/pupil.py` | the ELT pupils, symmetric and asymmetric (simulation only) |
+| `ghost_twin/pupil.py` | the ELT pupils, symmetric and asymmetric, as the SLM plays them |
 | `ghost_twin/dm.py` | the BMC 492, with measured or Gaussian influence functions |
 | `ghost_twin/coronagraph.py` | the Lyot coronagraph, the image in contrast, the dark-hole zones |
 | `ghost_twin/cameras.py` | the science camera: photon noise, read noise, dark, 16 bits |
@@ -103,8 +102,8 @@ image = control.image(bench, state, state.command + vapour.command(t))    # t: t
 ## The data
 
 `data/` holds what the code reads from the bench: the 492 measured influence functions of the
-DM, the position of the actuators, the vendor flat, and the Lyot stop imaged on 30 June 2026.
-It also holds the two ELT pupil masks of METIS.
+DM, the position of the actuators, the vendor flat, and the Lyot stop and the two ELT pupils
+(the METIS masks played by the SLM) imaged in a pupil plane on 10 December 2026.
 
 ## Not in the twin yet
 

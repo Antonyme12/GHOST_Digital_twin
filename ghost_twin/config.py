@@ -80,10 +80,9 @@ FPM_DIAM_LD = number(_ini, 'coronagraph', 'fpm_diameter_ld')   # λ/D
 LYOT_RATIO = number(_ini, 'coronagraph', 'lyot_ratio')         # Lyot stop diameter over the pupil diameter
 LYOT_FILE = DATA / _ini.get('coronagraph', 'lyot_file')        # the real stop, seen by the science camera
 
-# --- the pupils of the ELT, simulation only (pupil.py) --------------------------
-ELT_SYMMETRIC_FILE = DATA / _ini.get('pupil', 'elt_symmetric_file')      # the METIS mask, six equal spiders
-ELT_ASYMMETRIC_FILE = DATA / _ini.get('pupil', 'elt_asymmetric_file')    # the METIS mask, one wide spider
-ELT_DIAMETER = number(_ini, 'pupil', 'elt_diameter')           # beam diameters, the circle around the corners of the mask
+# --- the pupils of the ELT (pupil.py) --------------------------------------------
+ELT_SYMMETRIC_FILE = DATA / _ini.get('pupil', 'elt_symmetric_file')      # six equal spiders, seen by the science camera
+ELT_ASYMMETRIC_FILE = DATA / _ini.get('pupil', 'elt_asymmetric_file')    # one wide spider
 
 # --- the grids ----------------------------------------------------------------
 N_PUP = number(_ini, 'grids', 'n_pupil')                       # px across the pupil diameter

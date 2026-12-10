@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-The pupils of the ELT, for the simulation: Bench(pupil='elt_symmetric') or Bench(pupil='elt_asymmetric').
+The pupils of the ELT, as the SLM of the bench plays them: Bench(pupil='elt_symmetric') or Bench(pupil='elt_asymmetric').
 """
 from functools import lru_cache
 
@@ -18,18 +18,14 @@ def elt(shape='symmetric', n=config.N_PUP, oversample=8):
         path = config.ELT_ASYMMETRIC_FILE
     else:
         raise ValueError(f"elt shape {shape!r}: 'symmetric' or 'asymmetric'")
-    from astropy.io import fits
-    mask = fits.getdata(path).astype(float)
-    size = mask.shape[0]
-    middle = (size - 1) / 2.0
-    rows, columns = np.nonzero(mask > 0.5)
-    radius_px = np.hypot(rows - middle, columns - middle).max()      # the corners of the mask
-    px_per_d = 2 * radius_px / config.ELT_DIAMETER
-    positions = ((np.arange(n * oversample) + 0.5) / oversample - 0.5 - (n - 1) / 2.0) / n
-    index = np.rint(middle + positions * px_per_d).astype(int)
-    padded = np.pad(mask, 1)
-    index = np.clip(index + 1, 0, padded.shape[0] - 1)
-    fine = padded[np.ix_(index, index)]
+    data = np.load(path)                                         # same format as the Lyot stop
+    center_x, center_y = data['pupil_center_px']
+    diameter_px = float(data['pupil_diameter_px'])
+    padded = np.pad(data['mask'].astype(float), 1)
+    positions = ((np.arange(n * oversample) + 0.5) / oversample - 0.5 - (n - 1) / 2.0) / n      # in D
+    rows = np.clip(np.rint(center_y + positions * diameter_px).astype(int) + 1, 0, padded.shape[0] - 1)
+    columns = np.clip(np.rint(center_x + positions * diameter_px).astype(int) + 1, 0, padded.shape[1] - 1)
+    fine = padded[np.ix_(rows, columns)]
     result = fine.reshape(n, oversample, n, oversample).mean(axis=(1, 3))
     return optics._freeze(result * optics.pupil(n))
 

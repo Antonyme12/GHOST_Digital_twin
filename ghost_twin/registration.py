@@ -103,7 +103,7 @@ def from_sines(spots_x, spots_y, spots_diagonal, frequency, diagonal, scale=conf
     spread = np.max(np.hypot(middles[:, 0] - center[0], middles[:, 1] - center[1]))
     if spread > 1.5:
         raise ValueError(f'The three sines do not agree on the star (they differ by {spread:.1f} px): '
-                         'a spot was mistaken for something else, or the star is not in the camera window (see find_star.py).')
+                         'a spot was mistaken for something else, or the star is not in the camera window.')
     # 2. from the star to one spot of each pair, in px
     to_x = (spots_x[1] - spots_x[0]) / 2
     to_y = (spots_y[1] - spots_y[0]) / 2

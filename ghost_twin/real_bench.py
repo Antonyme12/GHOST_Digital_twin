@@ -279,14 +279,53 @@ class RealBench:
     # ------------------------------------------------------------ the registration
     def register(self, frequency=6, diagonal=4, amplitude_nm=config.PROBE_UNITS * config.NM_PER_UNIT,
                  n_average=None, scale=config.BENCH_Q):
-        """Measures where the star falls on the sensor and how the image is turned, with three sines.
+        """Measures where the star falls on the sensor and how the image is turned, with three sines,
+        then centres the window of the camera on the star.
 
         The mirror takes three sines in turn, (frequency, 0), (0, frequency) and (diagonal, diagonal)
         cycles across the pupil, and each one makes two spots (see registration.py). Each sine is
-        sent with both signs. The camera keeps its window: the star and the spots must be inside.
+        sent with both signs.
         The focal-plane mask can stay in place. The spots must not saturate: choose the exposure before.
+        If the camera has moved and the spots are not all inside its window, the sines are sent again
+        with the whole sensor. The window is then centred on the star (it stays where it is if the star
+        is within 4 px of its middle), and the star is written in config_local.ini: the next RealBench()
+        opens its window there.
+        A dark belongs to one window: when the window moves, `self.dark` is forgotten.
         scale: px per λ/D on the camera. It is fixed; the sines only check it (`measured_scale`).
         Returns the Registration, also kept in `self.registration`.
+        """
+        before = self.window                                    # the window the camera has now
+        # 1. the three sines in this window
+        try:
+            found = self._three_sines(frequency, diagonal, amplitude_nm, n_average, scale)
+        except ValueError:
+            # 2. the spots are not all there: the same sines, with the whole sensor
+            print('The spots of the sines are not all in the camera window: looking for the star on the whole sensor.')
+            self.set_window()
+            try:
+                found = self._three_sines(frequency, diagonal, amplitude_nm, n_average, scale)
+            except ValueError as error:
+                size = before[2] - before[0] + 1
+                self.set_window((before[0] + size / 2, before[1] + size / 2), size)    # not found either: the window it had
+                raise ValueError('The spots of the sines were not found on the whole sensor either: '
+                                 'is the source on, and the exposure long enough to see them?') from error
+        # 3. the window of the camera centred on the star, unless the star is already within 4 px of its
+        #    middle (the window moves by steps of 4 px: a star that has not moved must not move it)
+        left, top, right, bottom = self.window
+        in_place = (right - left + 1 == config.CAMERA_SIZE and abs(found.center[0] - (left + right) / 2) <= 4
+                    and abs(found.center[1] - (top + bottom) / 2) <= 4)
+        if not in_place:
+            self.set_window(found.center)
+        # 4. the star is remembered: the next RealBench() opens its window there
+        config.save_local('bench', 'star_x_px', round(found.center[0], 1))
+        config.save_local('bench', 'star_y_px', round(found.center[1], 1))
+        self.registration = found
+        return self.registration
+
+    def _three_sines(self, frequency, diagonal, amplitude_nm, n_average, scale):
+        """The Registration given by the three sines, in the window the camera has now.
+
+        Raises ValueError if the spots are not found, or if one of them is cut by the edge of the window.
         """
         corner = np.array([self.window[0], self.window[1]])     # the corner of the window on the sensor, in px
         self.flat()
@@ -305,6 +344,8 @@ class RealBench:
                 # the spots themselves must not saturate (the centre of the image may: it is not used)
                 for position in spots:
                     x, y = int(round(position[0])), int(round(position[1]))
+                    if min(x, y, plus.shape[1] - 1 - x, plus.shape[0] - 1 - y) < 8:
+                        raise ValueError(f'A spot of the sine ({fx}, {fy}) is cut by the edge of the camera window.')
                     around_plus = plus[max(y - 3, 0):y + 4, max(x - 3, 0):x + 4]       # the raw frames around the spot
                     around_minus = minus[max(y - 3, 0):y + 4, max(x - 3, 0):x + 4]
                     if max(around_plus.max(), around_minus.max()) >= 0.98 * config.MAX_ADU:
@@ -313,8 +354,7 @@ class RealBench:
         finally:
             self.flat()                                         # the mirror goes back to its flat, even after an error
         # 5. the star and the orientation, with the fixed scale of the bench
-        self.registration = registration.from_sines(pairs[0], pairs[1], pairs[2], frequency, diagonal, scale)
-        return self.registration
+        return registration.from_sines(pairs[0], pairs[1], pairs[2], frequency, diagonal, scale)
 
     # -------------------------------------------------------------------- the end
     def close(self):
