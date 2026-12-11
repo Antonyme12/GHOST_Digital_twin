@@ -124,15 +124,20 @@ def radial_contrast(imgs, labels, zone_=None, half=False):
     plt.show()
 
 
-def convergence(states, labels):
-    """Plots the mean contrast in the dark hole at each iteration, one curve per loop (the history of its state)."""
+def convergence(states, labels, images_per_iteration=None):
+    """Plots the mean contrast in the dark hole at each iteration, one curve per loop (the history of its state).
+
+    images_per_iteration: one number per loop. The curves are then drawn against the number of images
+    the loop has taken: 4 per iteration for iEFC or EFC with two probes, 1 for a policy that reads one image per step.
+    """
     import matplotlib.pyplot as plt
 
     figure, axis = plt.subplots(figsize=(6, 4))
-    for state, label in zip(states, labels):
+    for i, (state, label) in enumerate(zip(states, labels)):
         contrasts = [line['contrast'] for line in state.history]    # one value per iteration
-        axis.semilogy(range(len(contrasts)), contrasts, 'o-', label=label)
-    axis.set(xlabel='iteration', ylabel='mean contrast in the dark hole')
+        cost = 1 if images_per_iteration is None else images_per_iteration[i]    # images taken at each iteration
+        axis.semilogy([cost * iteration for iteration in range(len(contrasts))], contrasts, 'o-', label=label)
+    axis.set(xlabel='iteration' if images_per_iteration is None else 'images', ylabel='mean contrast in the dark hole')
     axis.grid(alpha=0.3)
     axis.legend()
     plt.show()
